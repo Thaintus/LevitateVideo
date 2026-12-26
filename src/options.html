@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Levitate Video 设置</title>
+  <link rel="stylesheet" href="ui.css">
+</head>
+<body class="options">
+  <header>
+    <h1><span class="mark"><img src="assets/icon38.png" alt=""></span>Levitate Video <span class="divider">/</span> 设置</h1>
+    <span id="saved" role="status"></span>
+  </header>
+  <main>
+    <aside>
+      <section class="preview">
+        <div id="sample" role="img" aria-label="控制栏预览，移动指针或聚焦以显示" tabindex="0">
+          <svg viewBox="0 0 400 225" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+            <defs>
+              <linearGradient id="sky" x2="0" y2="1">
+                <stop stop-color="#688fb1"/><stop offset=".43" stop-color="#efba97"/>
+                <stop offset=".62" stop-color="#f9cf9e"/><stop offset="1" stop-color="#63969f"/>
+              </linearGradient>
+              <linearGradient id="cliff" x2="0" y2="1">
+                <stop stop-color="#28556a"/><stop offset="1" stop-color="#133044"/>
+              </linearGradient>
+            </defs>
+            <path fill="url(#sky)" d="M0 0h400v225H0z"/>
+            <circle cx="263" cy="87" r="23" fill="#fff4cd"/>
+            <path fill="#946f7b" opacity=".55" d="M0 110L61 49l35 31 20-10 32 28 24-6 30 24 19-5 30 23 64-39 14-16 17 8 54-26v80H0Z"/>
+            <path fill="#6b7987" d="M0 74l41-20 17 20 13-1 32 24 53 20 24 1 42 22H0Zm400 0-69 30-22 21-47 15h138Z"/>
+            <path fill="#405e6e" d="M0 81l52 15 16 18 45 12 26 13 28 6H0ZM400 88l-50 15-29 31-30 8 109 3Z"/>
+            <path stroke="#ffe3aa" opacity=".8" stroke-width="2" d="M244 147h37m-25 6h31m-49 7h33m-9 12h18m-35 12h29"/>
+            <path fill="url(#cliff)" d="M0 113l31 8 30 18 24 2 43 15 18 14 56 14 25 41H0ZM400 110l-39 24-21 29-27 9 87 1Z"/>
+            <path fill="#142f3e" d="M400 150l-63 19-31 27-75 29h169ZM0 136l33 27 18 5 37 28 82 29H0Z"/>
+          </svg>
+          <div id="sampleBar" aria-hidden="true">
+            <span>Ⅱ</span><i></i><span>1:46 / 4:20</span><span>1.5×</span><span>⛶</span><span>×</span>
+          </div>
+        </div>
+        <div class="caption">
+          <strong>控制栏预览</strong>
+          <button class="link" id="previewAgain">再次显示</button>
+        </div>
+        <p id="previewHint">移动鼠标显示控制栏。背景、隐藏延时和倍速预设会同步到已打开的浮窗。</p>
+      </section>
+      <section class="tips">
+        <h2>窗口内操作</h2>
+        <dl>
+          <div><dt>播放或暂停</dt><dd><kbd>空格</kbd></dd></div>
+          <div><dt>快退或快进 10 秒</dt><dd><kbd>←</kbd><kbd>→</kbd></dd></div>
+          <div><dt>每次调整 0.1×</dt><dd><kbd>↓</kbd><kbd>↑</kbd></dd></div>
+          <div><dt>每次微调 0.01×</dt><dd><kbd>Shift</kbd> + <kbd>↓</kbd> / <kbd>↑</kbd></dd></div>
+          <div><dt>恢复正常速度</dt><dd><kbd>0</kbd></dd></div>
+          <div><dt>原速回听前 8 秒</dt><dd><kbd>R</kbd></dd></div>
+          <div><dt>静音或取消静音</dt><dd><kbd>M</kbd></dd></div>
+          <div><dt>切换全屏</dt><dd><kbd>F</kbd></dd></div>
+          <div><dt>收起菜单或关闭窗口</dt><dd><kbd>Esc</kbd></dd></div>
+        </dl>
+        <small>单击播放或暂停，长按临时加速。双击左侧快退，右侧快进，中间切换全屏。</small>
+        <small>滚动画面调音量，滚动倍速按钮调快慢，按住 Shift 滚动可微调倍速。</small>
+      </section>
+    </aside>
+    <div class="preferences">
+      <section>
+        <h2>独立浮窗</h2>
+        <div class="row">
+          <label for="width">默认宽度<small>打开后可拖动窗口边缘缩放</small></label>
+          <select id="width">
+            <option value="320">320 px</option><option value="480">480 px</option>
+            <option value="640" selected>640 px</option><option value="960">960 px</option>
+            <option value="1280">1280 px</option>
+          </select>
+        </div>
+        <label class="row">
+          <span>按原视频比例开窗<small>关闭后以 16∶9 开窗，画面始终完整显示</small></span>
+          <input type="checkbox" role="switch" id="lockRatio" checked>
+        </label>
+        <label class="row">
+          <span>记住窗口大小和位置<small>只保存在本机。更改默认宽度或比例后，下次开窗使用新设置。</small></span>
+          <input type="checkbox" role="switch" id="rememberWindow" checked>
+        </label>
+        <label class="row">
+          <span>靠近屏幕边缘时吸附</span>
+          <input type="checkbox" role="switch" id="snapEdges" checked>
+        </label>
+        <label class="row">
+          <span>尝试接续下一段视频<small>仅在同页、原播放器区域能明确找到新视频时接续。</small></span>
+          <input type="checkbox" role="switch" id="followNext" checked>
+        </label>
+      </section>
+      <section>
+        <h2>控制栏</h2>
+        <div class="row slider">
+          <label for="autoHide">自动隐藏延时</label>
+          <output id="hideLabel" for="autoHide"></output>
+          <input type="range" id="autoHide" min="0" max="6" step="0.5" value="2.5">
+        </div>
+        <label class="row">
+          <span>极简模式<small>鼠标移到底部显示，离开窗口即隐藏。设置为常显时不启用。</small></span>
+          <input type="checkbox" role="switch" id="minimalBar">
+        </label>
+        <div class="row slider">
+          <label for="barOpacity">控制栏背景不透明度<small>0% 为全透明，按钮和进度条仍然可见</small></label>
+          <output id="opacityLabel" for="barOpacity"></output>
+          <input type="range" id="barOpacity" min="0" max="1" step="0.01" value="0.8">
+        </div>
+      </section>
+      <section>
+        <h2>播放速度</h2>
+        <small>单箭头调 0.01×，双箭头调 0.1×。点击中间的数字，在 1× 和上次倍速间切换。</small>
+        <div class="row presets">
+          <div class="caption">
+            <label for="speedPresets">浮窗倍速预设</label>
+            <button class="link" id="resetPresets">恢复默认</button>
+          </div>
+          <input id="speedPresets" type="text" spellcheck="false" autocomplete="off" maxlength="100" aria-describedby="presetHelp presetError">
+          <small id="presetHelp">填入 1 至 12 个不同的倍速，用逗号或空格分隔。范围 0.25 至 4，最多两位小数。</small>
+          <p id="presetError" class="error" role="alert" hidden>请检查倍速的范围、个数和格式，并删除重复值。当前更改未保存。</p>
+          <div id="recent" hidden>
+            <span>最近用过</span>
+            <span id="recentRates"></span>
+          </div>
+        </div>
+        <label class="row">
+          <span>按网站记住倍速<small>恢复 1× 仍保留偏好。可在工具栏清除本站倍速。隐身窗口不读写倍速记录。</small></span>
+          <input type="checkbox" role="switch" id="rememberSpeed" checked>
+        </label>
+      </section>
+      <section>
+        <div class="caption"><h2>浏览器快捷键</h2><button class="link" id="editShortcuts">修改快捷键 ↗</button></div>
+        <dl id="shortcuts"></dl>
+      </section>
+      <p class="footnote">默认浮窗没有网页地址栏，可被其他窗口遮挡。播放由原网页提供，请保持视频标签页打开。</p>
+    </div>
+  </main>
+  <script src="common.js"></script>
+  <script src="shortcut.js"></script>
+  <script src="options.js"></script>
+</body>
+</html>

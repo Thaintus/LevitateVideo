@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Levitate Video</title>
+  <link rel="stylesheet" href="ui.css">
+</head>
+<body class="popup">
+  <header>
+    <h1><span class="mark"><img src="assets/icon38.png" alt=""></span>Levitate Video</h1>
+    <div class="links">
+      <button class="link" id="focusFloat" hidden>找回浮窗</button>
+      <button class="link" id="opts">设置</button>
+    </div>
+  </header>
+  <main>
+    <div class="source">
+      <span id="status" role="status">正在查找视频…</span>
+      <button id="refresh" class="link" title="重新查找视频" aria-label="重新查找视频">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M20 10a8 8 0 1 0-.8 6M20 4v6h-6"/>
+        </svg>
+      </button>
+    </div>
+    <select id="videos" aria-label="选择要操作的视频" hidden></select>
+    <button id="go" class="primary" disabled>
+      <span id="action">打开浮窗</span>
+      <span id="toggleKeys" class="keys"></span>
+    </button>
+    <div class="speed-row">
+      <span>播放速度</span>
+      <div id="speedControl"></div>
+    </div>
+    <div class="memory" id="memory" hidden>
+      <span id="speedHint" role="status">点击倍速数字切换 1×</span>
+      <button class="link" id="forget">清除本站倍速</button>
+    </div>
+    <p class="error" id="error" role="alert" hidden></p>
+  </main>
+  <footer>
+    <span id="speedKeys"></span>
+    <button id="editShortcuts" class="link">修改快捷键</button>
+  </footer>
+  <script src="common.js"></script>
+  <script src="shortcut.js"></script>
+  <script src="commands.js"></script>
+  <script src="speed-control.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

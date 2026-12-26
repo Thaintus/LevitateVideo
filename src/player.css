@@ -1,0 +1,290 @@
+/* 只在独立窗口加载。控件采用原生按钮和 range，保留键盘与辅助功能。 */
+:root {
+  color-scheme: dark;
+  --accent: #79e4d0;
+  --surface: rgba(16, 20, 29, .96);
+  --ink: #f5f8ff;
+  --edge: rgba(255, 255, 255, .15);
+  --dock: 8px;
+  font: 13px/1.4 system-ui, "Microsoft YaHei", sans-serif;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+  background: black;
+  user-select: none;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; }
+[hidden] { display: none !important; }
+canvas { position: fixed; inset: 0; width: 100%; height: 100%; object-fit: contain; touch-action: manipulation; }
+#captions {
+  position: fixed;
+  bottom: calc(var(--dock) + 38px);
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: 94%;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: #0009;
+  color: white;
+  font-size: clamp(12px, min(3.4vw, 6vh), 44px);
+  text-align: center;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+.quiet #captions { bottom: 5%; }
+button {
+  color: inherit;
+  display: grid;
+  place-items: center;
+  background: transparent;
+  border: none;
+  font: inherit;
+  padding: 0;
+  cursor: pointer;
+  border-radius: 7px;
+}
+button:hover { background: #ffffff24; }
+button:active { background: #ffffff3b; }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+svg { width: 17px; height: 17px; pointer-events: none; }
+#bar, .menu, #notice, #loading {
+  position: fixed;
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--surface);
+  border: 1px solid var(--edge);
+  box-shadow: 0 2px 12px #0004;
+}
+#bar {
+  --opacity: .8;
+  bottom: var(--dock);
+  width: min(calc(100% - 16px), 522px);
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 32px;
+  padding: 0 4px;
+  border-radius: 24px;
+  background: rgba(16, 20, 29, var(--opacity));
+  border-color: rgba(255, 255, 255, calc(.19 * var(--opacity)));
+  box-shadow: 0 2px 12px rgba(0, 0, 0, calc(.33 * var(--opacity)));
+  transition: opacity .18s, transform .18s;
+  text-shadow: 0 1px 3px #000e, 0 0 2px #0009;
+}
+#bar svg, #seek { filter: drop-shadow(0 1px 1px #000b); }
+#bar button { width: 27px; height: 27px; flex: none; border-radius: 20px; }
+#bar #rate { width: 45px; font-size: 11px; font-weight: 650; }
+#bar button[aria-expanded="true"] { color: var(--accent); background: #ffffff1f; }
+#time { margin: 0 4px; font-size: 11px; white-space: nowrap; }
+#volumeWrap { position: relative; flex: none; }
+#volumePanel, #seekPreview {
+  left: 50%;
+  transform: translateX(-50%);
+  border-radius: 11px;
+  background: var(--surface);
+  border: 1px solid var(--edge);
+  box-shadow: 0 2px 8px #0004;
+  font-size: 11px;
+}
+#volumePanel {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+  padding: 6px;
+  width: 46px;
+}
+#volumePanel::after { content: ""; position: absolute; top: 100%; width: 100%; height: 8px; }
+#volumeText { color: var(--accent); }
+#volume {
+  margin: 0;
+  writing-mode: vertical-lr;
+  direction: rtl;
+  appearance: slider-vertical;
+  width: 24px;
+  height: clamp(32px, 100vh - 83px, 96px);
+  cursor: pointer;
+  accent-color: var(--accent);
+}
+#seekPreview {
+  position: fixed;
+  bottom: calc(var(--dock) + 38px);
+  pointer-events: none;
+  padding: 3px 8px;
+}
+#seek {
+  appearance: none;
+  flex: 1;
+  width: 0;
+  min-width: 0;
+  height: 26px;
+  margin: 0 5px;
+  padding: 0;
+  background: transparent;
+  cursor: pointer;
+  touch-action: none;
+}
+#seek::-webkit-slider-runnable-track {
+  height: 3px;
+  border-radius: 10px;
+  background: linear-gradient(to right, var(--accent) var(--fill, 0%), #ffffff52 var(--fill, 0%));
+}
+#seek::-webkit-slider-thumb {
+  appearance: none;
+  width: 11px;
+  height: 11px;
+  margin-top: -4px;
+  border-radius: 100%;
+  background: white;
+  opacity: 0;
+}
+#seek:hover::-webkit-slider-thumb, #seek:focus-visible::-webkit-slider-thumb,
+#seek:active::-webkit-slider-thumb { opacity: 1; }
+#seek:disabled { cursor: default; opacity: .35; }
+#seek:disabled::-webkit-slider-thumb { opacity: 0; }
+.quiet { cursor: none; }
+.quiet #bar { opacity: 0; transform: translate(-50%, 5px); pointer-events: none; }
+.menu {
+  bottom: calc(var(--dock) + 38px);
+  z-index: 1;
+  border-radius: 13px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  width: min(226px, 100% - 12px);
+  max-height: calc(100% - var(--dock) - 44px);
+  overflow: auto;
+  scrollbar-width: thin;
+  gap: 2px;
+  padding: 5px;
+}
+.menu button { min-height: 27px; font-size: 12px; white-space: nowrap; }
+.menu button[aria-pressed="true"] { color: #092922; background: var(--accent); font-weight: bold; }
+#speeds {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  gap: 3px;
+  width: min(238px, 100% - 12px);
+}
+#presets {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 2px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.stepper {
+  flex: none;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr)) 54px repeat(2, minmax(0, 1fr));
+  gap: 4px;
+}
+.stepper button {
+  min-height: 28px;
+  color: var(--ink);
+  background: #ffffff09;
+  border: 1px solid var(--edge);
+  font-weight: 650;
+}
+.stepper [data-command="speed-toggle"] { color: var(--accent); font-size: 13px; }
+.stepper button:enabled:hover { background: #ffffff20; border-color: #ffffff40; }
+.stepper button:enabled:active { background: #ffffff35; }
+.stepper button:disabled { cursor: default; opacity: .35; }
+.stepper svg { width: 19px; height: 19px; }
+#sizes { grid-template-columns: repeat(2, minmax(0, 1fr)); width: min(210px, 100% - 12px); }
+#appearance {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 2px 6px;
+  margin: 2px 6px 0;
+  padding-top: 6px;
+  border-top: 1px solid var(--edge);
+  font-size: 12px;
+}
+#opacityValue { color: var(--accent); font-weight: 600; }
+#barOpacity {
+  grid-column: 1 / -1;
+  min-width: 0;
+  width: 100%;
+  margin: 0;
+  height: 22px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+#notice {
+  top: min(12px, 4vh);
+  padding: 5px 11px;
+  font-size: 12px;
+  border-radius: 15px;
+  width: max-content;
+  max-width: calc(100% - 12px);
+  text-align: center;
+  pointer-events: none;
+}
+#loading {
+  top: 42%;
+  padding: 5px 10px;
+  font-size: 12px;
+  border-radius: 10px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+/* 小窗先留足微调按钮的空间，常规尺寸再分隔预设和微调区。 */
+@media (min-height: 205px) {
+  .menu { padding: 8px; gap: 6px; }
+  #speeds { gap: 8px; }
+  #presets { gap: 4px 6px; }
+  #appearance { margin: 6px 8px 0; }
+}
+@media (max-width: 378px) {
+  #time .total { display: none; }
+  #bar { gap: 0; }
+}
+@media (max-width: 290px) {
+  :root { --dock: 4px; }
+  #bar { width: calc(100% - 6px); padding: 0 2px; }
+  #bar button { width: 24px; }
+  #time:not(.live) { display: none; }
+  #seek { margin: 0 2px; }
+}
+@media (max-width: 205px) {
+  #time, #seek { display: none; }
+  #bar { justify-content: space-evenly; }
+}
+@media (max-height: 176px) {
+  :root { --dock: 3px; }
+  .menu button { min-height: 22px; }
+  .menu { padding: 3px; }
+  #sizes { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  #sizes button { font-size: 11px; }
+  #appearance { margin-top: 0; padding-top: 2px; }
+}
+@media (max-width: 195px) {
+  #sizes { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (prefers-reduced-motion: reduce) {
+  #bar { transition: none; }
+}
+
+#problem {
+  position: fixed;
+  inset: 0;
+  z-index: 3;
+  display: grid;
+  place-content: safe center;
+  padding: 10px;
+  text-align: center;
+  background: #10141d;
+  overflow: auto;
+  cursor: auto;
+}
+#problem p { margin: 0 0 10px; }
+#problem div { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; }
+#problem button { background: #ffffff20; padding: 6px 9px; }
+#problem #compat { background: var(--accent); color: #10231f; }
+#problem button:hover { filter: brightness(1.12); }

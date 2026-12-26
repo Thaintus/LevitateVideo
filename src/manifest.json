@@ -1,0 +1,92 @@
+{
+  "name": "Levitate Video",
+  "description": "用无地址栏、非置顶的独立浮窗观看网页视频。支持自由缩放、自动隐藏控制栏和按网站记忆倍速。",
+  "version": "3.6.0",
+  "incognito": "split",
+  "minimum_chrome_version": "116",
+  "icons": {
+    "19": "assets/icon19.png",
+    "38": "assets/icon38.png",
+    "128": "assets/icon128.png"
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*", "file:///*"],
+      "js": ["media.js"],
+      "run_at": "document_start",
+      "all_frames": true
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["relay.html"],
+      "matches": ["http://*/*", "https://*/*", "file:///*"]
+    }
+  ],
+  "action": {
+    "default_title": "Levitate Video：打开 / 关闭视频窗口",
+    "default_icon": {
+      "19": "assets/icon19.png",
+      "38": "assets/icon38.png"
+    },
+    "default_popup": "popup.html"
+  },
+  "options_page": "options.html",
+  "commands": {
+    "toggle-pip": {
+      "suggested_key": {
+        "windows": "Alt+Shift+V",
+        "mac": "Alt+Shift+V",
+        "chromeos": "Alt+Shift+V",
+        "linux": "Alt+Shift+V"
+      },
+      "description": "打开 / 关闭视频窗口"
+    },
+    "focus-float": {
+      "description": "找回浮窗"
+    },
+    "cycle-size": {
+      "description": "切换视频窗口预设尺寸"
+    },
+    "speed-up": {
+      "suggested_key": {
+        "windows": "Alt+Period",
+        "mac": "Alt+Period",
+        "chromeos": "Alt+Period",
+        "linux": "Alt+Period"
+      },
+      "description": "播放速度 +0.1×"
+    },
+    "speed-down": {
+      "suggested_key": {
+        "windows": "Alt+Comma",
+        "mac": "Alt+Comma",
+        "chromeos": "Alt+Comma",
+        "linux": "Alt+Comma"
+      },
+      "description": "播放速度 -0.1×"
+    },
+    "speed-reset": {
+      "suggested_key": {
+        "windows": "Alt+0",
+        "mac": "Alt+0",
+        "chromeos": "Alt+0",
+        "linux": "Alt+0"
+      },
+      "description": "播放速度恢复 1×"
+    }
+  },
+  "permissions": [
+    "scripting",
+    "storage",
+    "activeTab"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "message_serialization": "structured_clone",
+  "manifest_version": 3
+}
