@@ -165,7 +165,7 @@
         if (!event.isTrusted) return;
         event.stopPropagation();
         dismiss();
-        retry();
+        retry(event);
       });
     } else {
       label.setAttribute("role", "status");
@@ -174,13 +174,15 @@
     toast.attachShadow({ mode: "closed" }).append(label);
     document.documentElement.append(toast);
     toastTimer = setTimeout(dismiss, retry ? 10000 : 1500);
+    const current = toast;
+    return () => { if (toast === current) dismiss(); };
   }
 
   function run(command, id, options, retrying = false) {
     if (session?.win?.closed) session.close();
     if (command === "focus-float") {
       if (!session?.win) return { error: "inactive" };
-      session.win.focus();
+      session.focus();
       return { focused: true };
     }
     if (command === "toggle-pip" && session) {
@@ -203,6 +205,12 @@
       let player;
       player = create(video, options, {
         setSpeed, recall,
+        confirmPin(activate) {
+          chrome.runtime.sendMessage({ type: "return-to-page" }).catch(() => {});
+          return notify("点此确认置顶浮窗", event => {
+            if (session === player) activate(event);
+          });
+        },
         focused: () => {
           if (chrome.runtime?.id) chrome.runtime.sendMessage({ type: "focused" }).catch(() => {});
         },

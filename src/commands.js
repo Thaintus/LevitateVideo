@@ -100,6 +100,9 @@ async function focusFloat(tab, id, doc) {
     const target = await findFloat(tab, id, doc);
     if (!target) return { error: "inactive" };
     if (target.windowId !== undefined) {
+      // 置顶时普通浮窗停在后台。优先找回它所属的画中画，避免同时弹出两个窗口。
+      const pinned = await chrome.runtime.sendMessage({ type: "focus-pinned", id: target.id }).catch(() => false);
+      if (pinned) return { focused: true };
       const current = await chrome.windows.get(target.windowId);
       const change = current.state === "minimized" ? { state: "normal", focused: true } : { focused: true };
       await chrome.windows.update(current.id, change);
@@ -142,8 +145,8 @@ async function runCommand(tab, command, selected) {
     if ((command === "toggle-pip" && !selected.active) || command === "compatibility") {
       const compatibility = command === "compatibility";
       const files = compatibility
-        ? ["window-layout.js", "speed-control.js", "gestures.js", "player.js", "compat.js"]
-        : ["video-utils.js", "playback.js", "source.js", "frames.js", "projection.js"];
+        ? ["window-layout.js", "speed-control.js", "gestures.js", "player.js", "view.js", "compat.js"]
+        : ["video-utils.js", "playback.js", "site-controls.js", "source.js", "frames.js", "projection.js"];
       const [settings, css] = await Promise.all([
         getSettings(), compatibility ? getPlayerStyle() : null,
         (compatibility ? selected.playerReady : selected.projectionReady)

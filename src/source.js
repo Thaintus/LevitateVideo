@@ -3,10 +3,11 @@
   if (globalThis.createLevitateSource) return;
   const { clock } = globalThis.levitateVideoTools;
 
-  // canvas 不含浏览器合成的字幕。只显示网页已开启的原生字幕轨，不改 mode 或加载外部文件。
+  // canvas 不含浏览器或站点合成的字幕。优先使用原生轨道，只在明确的字幕容器内读取文本。
   function bindCaptions(video, display, signal) {
     const tracks = video.textTracks;
-    let showing = [];
+    let showing = [], overlay, previous;
+    const observer = new MutationObserver(render);
     function render() {
       const lines = [];
       for (const track of showing) {
@@ -15,7 +16,33 @@
           if (text) lines.push(text);
         }
       }
-      display(lines.join("\n"));
+      if (!showing.length && overlay instanceof HTMLElement && overlay.isConnected && overlay.getClientRects().length &&
+          !overlay.closest('[hidden], .dplayer-subtitle-hide, .vjs-hidden, .plyr:not(.plyr--captions-active)')) {
+        const style = getComputedStyle(overlay);
+        if (style.visibility === "visible" && style.opacity !== "0") lines.push(overlay.innerText.trim().slice(0, 2000));
+      }
+      const text = lines.join("\n");
+      if (previous === text) return;
+      previous = text;
+      display(text);
+    }
+    function findOverlay() {
+      // 部分播放器在开启字幕后才创建容器。复用换集巡检，避免观察整个网页。
+      const player = video.closest(".dplayer, .plyr, .video-js, .html5-video-player, .bpx-player-container, .art-video-player");
+      const next = !showing.length && player?.querySelector(
+        ".dplayer-subtitle, .plyr__captions, .vjs-text-track-display, .ytp-caption-window-container, .bpx-player-subtitle-wrap, .art-subtitle"
+      );
+      if (next === overlay) return;
+      observer.disconnect();
+      overlay = next;
+      if (overlay instanceof HTMLElement) {
+        observer.observe(overlay, {
+          childList: true, characterData: true, subtree: true, attributes: true,
+          attributeFilter: ["hidden", "class"],
+        });
+        if (player.matches(".plyr")) observer.observe(player, { attributeFilter: ["class"] });
+      }
+      render();
     }
     function detach() {
       for (const track of showing) track.removeEventListener("cuechange", render);
@@ -26,13 +53,15 @@
       showing = Array.from(tracks).filter(track =>
         track.mode === "showing" && (track.kind === "subtitles" || track.kind === "captions"));
       for (const track of showing) track.addEventListener("cuechange", render);
+      findOverlay();
       render();
     }
     for (const event of ["change", "addtrack", "removetrack"]) {
       tracks.addEventListener(event, sync, { signal });
     }
-    signal.addEventListener("abort", detach, { once: true });
+    signal.addEventListener("abort", () => { observer.disconnect(); detach(); }, { once: true });
     sync();
+    return findOverlay;
   }
 
   // 浮窗收到首帧后再覆盖原画面。保留视频的布局、样式和播放状态，避免触发网站的自动暂停。
@@ -179,19 +208,29 @@
       url: location.href, duration: video.duration };
   }
 
-  function replacement(place, old) {
+  // 部分播放器切换清晰度时会重建视频。只认短时间内同一位置、时长和进度都吻合的点播。
+  function sameProgram(video, quality) {
+    if (!quality || quality.parent !== video.parentNode || location.href !== quality.url) return false;
+    const elapsed = (performance.now() - quality.at) / 1000;
+    return elapsed <= 8 && Math.abs(video.duration - quality.duration) <= 2 &&
+      Math.abs(video.currentTime - quality.time) <= 2 + (quality.paused ? 0 : elapsed * Math.max(1, quality.rate));
+  }
+
+  function replacement(place, old, quality, followNext) {
     const area = place.parent?.isConnected ? playerArea(place.parent) : place.outer;
-    // 不在整页挑选新目标。只接续同一个播放器区域中新出现且已经开始播放的唯一视频。
+    // 不在整页挑选新目标。只接续同一个播放器区域中新出现的唯一视频。
     if (!area?.isConnected || area.ownerDocument !== document) return null;
     const candidates = [...area.querySelectorAll("video")].filter(v => !place.previous.has(v) &&
-      !v.paused && !v.ended && !v.error && !v.mediaKeys && !v.srcObject && !v.loop && v.readyState >= 2 &&
+      !v.ended && !v.error && !v.mediaKeys && !v.srcObject && v.readyState >= 2 &&
+      ((followNext && !v.paused && !v.loop) || sameProgram(v, quality)) &&
       v.videoWidth && v.videoHeight && v.clientWidth >= 150 && v.clientHeight >= 84 &&
       getComputedStyle(v).visibility === "visible" && getComputedStyle(v).opacity !== "0");
     if (candidates.length !== 1) return null;
     const next = candidates[0];
     if (next.closest('.ad-showing, .ad-container, .video-ad, [data-ad], [data-advertisement], [data-ad-slot], [aria-label*="广告"]')) return null;
-    if (next.muted && !old.muted) return null;
     if (next.clientWidth < place.width * .7 || next.clientHeight < place.height * .7) return null;
+    if (sameProgram(next, quality)) return next;
+    if (next.muted && !old.muted) return null;
     if (place.duration > 180 && next.duration < 65) return null;
     const nearEnd = old.ended || (Number.isFinite(place.duration) && old.currentTime >= place.duration - 5);
     const sameSlot = next.parentNode === place.parent;
@@ -203,7 +242,31 @@
   }
 
   globalThis.createLevitateSource = (initial, settings, hooks, handlers, signal) => {
-    let video, attached, cover, playback, place, reconnect;
+    let video, attached, cover, playback, place, reconnect, findCaptions;
+    let site, menuSession = 0, quality;
+    function prepareQuality() {
+      if (!Number.isFinite(video.duration) || video.srcObject) return;
+      playback.cancelTemporary();
+      quality = {
+        at: performance.now(), url: location.href, parent: video.parentNode, duration: video.duration,
+        paused: video.paused, time: video.currentTime, rate: video.playbackRate, muted: video.muted, volume: video.volume,
+      };
+    }
+    function restoreQuality() {
+      if (!sameProgram(video, quality)) return;
+      const state = quality;
+      quality = null;
+      if (state.paused && !video.paused) video.pause();
+      if (state.muted) video.muted = true;
+      if (video.volume !== state.volume) video.volume = state.volume;
+      if (video.playbackRate !== state.rate) {
+        try { video.playbackRate = state.rate; } catch { handlers.flash("此画质不支持原倍速"); }
+      }
+    }
+    function closeMenu() {
+      site?.stop();
+      site = null;
+    }
     let missing = 0, candidate, failed = false;
     function fail(reason) {
       if (failed || signal.aborted) return;
@@ -217,6 +280,7 @@
       if (video.error && video.isConnected) return fail("error");
       // 站点在同一元素上换源，也要作废上一段视频尚在编码或传输的画面。
       if (event?.type === "emptied" && video.isConnected) return attach(video);
+      if (quality?.reloading && video.readyState >= 2) restoreQuality();
       if (event?.type === "durationchange") place.duration = video.duration;
       handlers.state(event);
     }
@@ -224,8 +288,13 @@
       attached?.abort();
       video = next;
       place = locationOf(video);
+      if (quality) {
+        quality.reloading = true;
+        if (video.readyState >= 2) restoreQuality();
+      }
       attached = new AbortController();
       const binding = attached.signal;
+      binding.addEventListener("abort", closeMenu, { once: true });
       cover = sourceCover(video, handlers.close, binding, handlers.focus);
       playback = createLevitatePlayback(video, hooks, handlers.flash, binding);
       for (const type of ["timeupdate", "play", "pause", "ended", "seeked", "volumechange", "playing",
@@ -234,15 +303,18 @@
       }
       reconnect = handlers.bind(video, binding, cover, fail);
       if (binding.aborted) return;
-      bindCaptions(video, handlers.caption, binding);
+      findCaptions = bindCaptions(video, handlers.caption, binding);
       hooks.recall(video);
       if (video.error || video.mediaKeys) update();
     }
     function poll() {
       if (signal.aborted || failed) return;
+      if (quality && performance.now() - quality.at > 8000) quality = null;
       cover.refresh();
       if (video.isConnected && video.ownerDocument === document) {
         if (place.parent !== video.parentNode) place = locationOf(video);
+        findCaptions?.();
+        site?.inspect();
         if (missing) update();
         reconnect?.(missing > 0);
         missing = 0;
@@ -250,23 +322,28 @@
         return;
       }
       if (++missing === 1) {
+        if (site) handlers.site({ session: null });
+        closeMenu();
         playback.cancelTemporary();
         update({ type: "detached" });
-        if (settings.followNext) handlers.flash("正在等待下一段视频…");
+        if (quality) handlers.flash("正在切换画质…");
+        else if (settings.followNext) handlers.flash("正在等待下一段视频…");
       }
-      if (settings.followNext) {
-        const next = replacement(place, video);
+      if (settings.followNext || quality) {
+        const next = replacement(place, video, quality, settings.followNext);
         // 连续两次观察到同一目标才接续，跳过切换过程中的瞬时节点。
         if (next && candidate === next) {
           missing = 0;
           candidate = null;
+          const switching = sameProgram(next, quality);
+          if (!switching) quality = null;
           attach(next);
-          if (!failed) handlers.flash("已接续下一段视频");
+          if (!failed) handlers.flash(switching ? "画质已切换" : "已接续下一段视频");
           return;
         }
         candidate = next;
       }
-      if (missing >= (settings.followNext ? 7 : 3)) fail("detached");
+      if (missing >= (settings.followNext || quality ? 7 : 3)) fail("detached");
     }
     signal.addEventListener("abort", () => attached?.abort(), { once: true });
     attach(initial);
@@ -276,6 +353,23 @@
       displayed() { if (!failed && !signal.aborted && !video.error && !video.mediaKeys) cover.show(); },
       command(type, value) {
         if (failed || signal.aborted) return;
+        if (type === "site") {
+          if (value === "close") return closeMenu();
+          if (value === "open") {
+            closeMenu();
+            if (!video.isConnected) return handlers.site({ session: null });
+            site = createLevitateSiteControls(video, ++menuSession, handlers.site, handlers.flash, prepareQuality);
+          } else if (site) {
+            quality = null;
+            site.activate(value);
+          }
+          return;
+        }
+        if (type === "return-to-page") {
+          chrome.runtime.sendMessage({ type: "return-to-page" }).catch(() => {});
+          return handlers.close();
+        }
+        quality = null; // 用户的新操作优先于换源前的设置。
         playback.command(type, value);
       },
     };

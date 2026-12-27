@@ -8,6 +8,8 @@
     pause: "M8 5 V19 M16 5 V19",
     sound: "M3 9 H7 L12 5 V19 L7 15 H3 Z M16 8 Q20 12 16 16 M19 5 Q26 12 19 19",
     silent: "M3 9 H7 L12 5 V19 L7 15 H3 Z M16 10 L21 15 M21 10 L16 15",
+    site: "M3 6 H8 M12 6 H21 M3 12 H14 M18 12 H21 M3 18 H6 M10 18 H21 M12 6 A2 2 0 1 0 8 6 A2 2 0 1 0 12 6 M18 12 A2 2 0 1 0 14 12 A2 2 0 1 0 18 12 M10 18 A2 2 0 1 0 6 18 A2 2 0 1 0 10 18",
+    pin: "M14 3 L21 10 M15 4 L9 9 L5 9 L3 11 L13 21 L15 19 L15 15 L20 9 M8 16 L3 21",
     size: "M4 10 V5 H10 M14 5 H20 V10 M20 14 V19 H14 M10 19 H4 V14",
     close: "M6 6 L18 18 M18 6 L6 18",
   };
@@ -51,15 +53,17 @@
       b.replaceChildren(svg);
     }
 
-    const canvas = add(doc.body, "canvas", "picture");
+    const root = add(doc.body, "div", "viewer");
+    const canvas = hooks.canvas;
+    root.append(canvas);
     canvas.setAttribute("aria-label", "视频画面");
-    const captions = add(doc.body, "div", "captions");
+    const captions = add(root, "div", "captions");
     function displayCaption(text) {
       captions.textContent = text;
       captions.hidden = !text;
     }
     displayCaption("");
-    const loading = add(doc.body, "div", "loading");
+    const loading = add(root, "div", "loading");
     loading.setAttribute("role", "status");
     function updateLoading() {
       loading.toggleAttribute("hidden", video.readyState >= 2);
@@ -68,10 +72,10 @@
         if (loading.textContent !== text) loading.textContent = text;
       }
     }
-    const notice = add(doc.body, "div", "notice");
+    const notice = add(root, "div", "notice");
     notice.setAttribute("role", "status");
     notice.hidden = true;
-    const bar = add(doc.body, "div", "bar");
+    const bar = add(root, "div", "bar");
     const play = button(bar, "play", "播放", togglePlay);
     const seek = add(bar, "input", "seek");
     seek.type = "range";
@@ -97,16 +101,24 @@
     volumeText.setAttribute("for", volume.id);
     mute.setAttribute("aria-controls", volumePanel.id);
     mute.setAttribute("aria-expanded", "false");
-    const preview = add(doc.body, "div", "seekPreview");
+    const preview = add(root, "div", "seekPreview");
     preview.hidden = true;
     const rate = button(bar, "rate", "播放速度（单箭头 0.01×，双箭头或 ↑ ↓ 0.1×，0 复位）", () => menu(speeds));
+    const site = button(bar, "site", "原站控制 (S)", () => menu(siteMenu));
+    icon(site, "site", site.title);
     const size = button(bar, "size", "尺寸与控制栏背景", () => menu(sizes));
     icon(size, "size", size.title);
+    const pin = button(bar, "pin", hooks.pinned ? "取消置顶 (P)" : "置顶 (P)", hooks.togglePin);
+    pin.setAttribute("aria-pressed", String(hooks.pinned));
+    icon(pin, "pin", pin.title);
     icon(button(bar, "close", "关闭", close), "close", "关闭窗口 (Esc)");
 
-    const speeds = add(doc.body, "div", "speeds");
-    const sizes = add(doc.body, "div", "sizes");
-    for (const [box, trigger] of [[speeds, rate], [sizes, size]]) {
+    const speeds = add(root, "div", "speeds");
+    const sizes = add(root, "div", "sizes");
+    const siteMenu = add(root, "div", "siteMenu");
+    const menus = [[speeds, rate], [sizes, size], [siteMenu, site]];
+    const menuOpen = () => !speeds.hidden || !sizes.hidden || !siteMenu.hidden;
+    for (const [box, trigger] of menus) {
       box.className = "menu";
       box.hidden = true;
       box.setAttribute("role", "group");
@@ -161,6 +173,89 @@
         win.clearTimeout(opacityTimer);
         opacityTimer = win.setTimeout(saveOpacity, 200);
       }, { signal });
+    }
+    let siteList, siteSession, siteStatus, siteRows = [];
+    function buildSiteMenu() {
+      const head = add(siteMenu, "div", "siteHead");
+      add(head, "strong", "", "原站控制");
+      button(head, "refreshSite", "重新读取原站按钮", () => send("site", "open"), "刷新");
+      button(head, "backToPage", "关闭浮窗并返回原视频页面", e => {
+        if (e.isTrusted) send("return-to-page");
+      }, "回原页");
+      siteStatus = add(siteMenu, "div", "siteStatus");
+      siteStatus.setAttribute("role", "status");
+      siteList = add(siteMenu, "div", "siteList");
+      function activate(event) {
+        const input = event.target.closest("[data-item]");
+        if (!event.isTrusted || !input || siteMenu.hidden ||
+            (event.type === "click") !== (input.tagName === "BUTTON")) return;
+        const option = input.selectedOptions?.[0];
+        const value = option ? input.selectedIndex : input.valueAsNumber;
+        send("site", { session: siteSession, id: input.dataset.item, label: input.title, value,
+          optionId: option && Number(option.value), optionLabel: option?.textContent });
+      }
+      siteList.addEventListener("click", activate, { signal });
+      siteList.addEventListener("change", activate, { signal });
+    }
+    function siteControls({ session, controls }) {
+      if (siteMenu.hidden) return;
+      if (!session) return menu();
+      siteSession = session;
+      siteStatus.hidden = controls.some(item => !item.native);
+      siteStatus.textContent = siteStatus.hidden ? "" : "更多功能可回原页调整";
+      const previous = new Map(siteRows.map(row => [row.id, row]));
+      const focus = doc.activeElement?.dataset.item;
+      const scroll = siteList.scrollTop;
+      // 状态变化时保留原来的输入节点，避免下拉选择、拖动和键盘焦点被定时刷新打断。
+      siteRows = controls.map((item, index) => {
+        const id = String(item.id);
+        const shape = JSON.stringify([item.label, item.options, item.range]);
+        let row = previous.get(id);
+        if (row?.shape !== shape) {
+          const block = doc.createElement(item.options || item.range ? "label" : "button");
+          let input = block;
+          if (item.options || item.range) {
+            add(block, "span", "", item.label);
+            if (item.options) {
+              input = add(block, "select");
+              for (const option of item.options) {
+                const node = add(input, "option", "", option.label);
+                node.value = String(option.id);
+                node.disabled = !!option.disabled;
+              }
+            } else {
+              input = add(block, "input");
+              input.type = "range";
+              [input.min, input.max, input.step] = item.range;
+            }
+          } else input.type = "button";
+          input.title = item.label;
+          input.dataset.item = id;
+          row = { id, shape, block, input };
+        }
+        const { block, input } = row;
+        if (item.options) {
+          if (input.selectedIndex !== item.value) input.selectedIndex = item.value;
+        } else if (item.range) {
+          if (!input.matches(":active") && input.valueAsNumber !== item.value) input.valueAsNumber = item.value;
+        } else {
+          const label = item.label + (item.detail ? " · " + item.detail : "");
+          if (input.textContent !== label) input.textContent = label;
+          if (item.active === undefined) input.removeAttribute("aria-pressed");
+          else input.setAttribute("aria-pressed", String(item.active));
+          input.classList.toggle("choice", !!item.inMenu);
+        }
+        input.disabled = !!item.disabled;
+        if (siteList.children[index] !== block) siteList.insertBefore(block, siteList.children[index] || null);
+        return row;
+      });
+      while (siteList.childElementCount > siteRows.length) siteList.lastElementChild.remove();
+      const hadChoices = siteList.dataset.choices === "true";
+      siteList.dataset.choices = String(!!controls[0]?.inMenu);
+      siteList.scrollTop = !hadChoices && controls[0]?.inMenu ? 0 : scroll;
+      if (focus && !siteList.contains(doc.activeElement)) {
+        siteRows.find(row => row.id === focus)?.input.focus({ preventScroll: true });
+      }
     }
     function previewOpacity() {
       const value = opacity.valueAsNumber;
@@ -230,14 +325,14 @@
     }
     function minimal() { return settings.minimalBar && !!settings.autoHideMs; }
     function hide() {
-      if (dragging || !settings.autoHideMs || !speeds.hidden || !sizes.hidden || !volumePanel.hidden) return;
+      if (dragging || !settings.autoHideMs || menuOpen() || !volumePanel.hidden) return;
       if (keyboardFocus && bar.contains(doc.activeElement)) return;
       preview.hidden = true;
       doc.body.classList.add("quiet");
     }
     function hideWhenIdle() {
       hideTimer = null;
-      if (signal.aborted || dragging || !speeds.hidden || !sizes.hidden) return;
+      if (signal.aborted || dragging || menuOpen()) return;
       const remaining = hideAt - performance.now();
       if (remaining > 0) hideTimer = win.setTimeout(hideWhenIdle, Math.ceil(remaining));
       else hide();
@@ -248,21 +343,33 @@
         doc.body.classList.remove("quiet");
         update(true);
       }
-      if (!settings.autoHideMs || dragging || !speeds.hidden || !sizes.hidden) return;
+      if (!settings.autoHideMs || dragging || menuOpen()) return;
       hideAt = performance.now() + settings.autoHideMs;
       if (hideTimer === null) hideTimer = win.setTimeout(hideWhenIdle, settings.autoHideMs);
     }
     function menu(which) {
       const opening = which?.hidden;
-      speeds.hidden = !(opening && which === speeds);
-      sizes.hidden = !(opening && which === sizes);
+      const hadSite = !siteMenu.hidden;
+      for (const [box, trigger] of menus) {
+        box.hidden = !(opening && which === box);
+        trigger.setAttribute("aria-expanded", String(!box.hidden));
+      }
+      if (!siteMenu.hidden) {
+        if (!siteList) buildSiteMenu();
+        siteStatus.hidden = false;
+        siteStatus.textContent = "正在读取播放器…";
+        send("site", "open");
+      } else if (hadSite) {
+        siteList.replaceChildren();
+        siteRows = [];
+        siteSession = null;
+        send("site", "close");
+      }
       if (!speeds.hidden) {
         if (!updateStepper) buildSpeeds();
         updateSpeed();
       }
       if (!sizes.hidden && !opacity) buildSizes();
-      rate.setAttribute("aria-expanded", String(!speeds.hidden));
-      size.setAttribute("aria-expanded", String(!sizes.hidden));
       hideVolume();
       preview.hidden = true;
       show();
@@ -273,6 +380,7 @@
     }
     function toggleMute() { send("mute"); }
     async function fullscreen() {
+      if (hooks.pinned) return flash("取消置顶后可全屏");
       try {
         if (doc.fullscreenElement) await doc.exitFullscreen();
         else await doc.documentElement.requestFullscreen();
@@ -295,7 +403,7 @@
     function resize(width) {
       menu();
       const { w, h } = dimensions(video, width, settings.lockRatio, win.screen);
-      if (hooks.resize) {
+      if (hooks.resize && !hooks.pinned) {
         hooks.resize(w, h).catch(() => flash("请拖动窗口边缘调整大小"));
         return { resized: true };
       }
@@ -370,7 +478,7 @@
       }
     }
     function showVolume() {
-      if (!speeds.hidden || !sizes.hidden) return;
+      if (menuOpen()) return;
       win.clearTimeout(volumeTimer);
       volumePanel.hidden = false;
       mute.setAttribute("aria-expanded", "true");
@@ -411,7 +519,7 @@
     }, { signal });
     seek.addEventListener("pointermove", event => {
       const range = bounds();
-      if (!range || !speeds.hidden || !sizes.hidden) return;
+      if (!range || menuOpen()) return;
       const rect = seek.getBoundingClientRect();
       const fraction = Math.max(0, Math.min(1, (event.clientX - rect.left) / Math.max(1, rect.width)));
       const t = range.start + fraction * (range.end - range.start);
@@ -442,7 +550,7 @@
     win.addEventListener("blur", () => {
       keyboardFocus = false;
       if (dragging) endDrag();
-      if (!speeds.hidden || !sizes.hidden || !volumePanel.hidden) menu();
+      if (menuOpen() || !volumePanel.hidden) menu();
       if (minimal()) hide();
     }, { signal });
 
@@ -450,16 +558,16 @@
       send, toggle: togglePlay, fullscreen,
       playing: () => !video.paused && !video.ended,
       dismiss(pointer) {
-        if (!speeds.hidden || !sizes.hidden || !volumePanel.hidden) { menu(); return true; }
+        if (menuOpen() || !volumePanel.hidden) { menu(); return true; }
         if (pointer === "touch" && doc.body.classList.contains("quiet")) { show(); return true; }
         return false;
       },
     }, signal);
     doc.addEventListener("pointerdown", event => {
       keyboardFocus = false;
-      if (event.target === canvas || rate.contains(event.target) || size.contains(event.target) ||
-          volumeWrap.contains(event.target)) return;
-      if (!speeds.contains(event.target) && !sizes.contains(event.target)) menu();
+      if (event.target === canvas || volumeWrap.contains(event.target) ||
+          menus.some(([box, trigger]) => box.contains(event.target) || trigger.contains(event.target))) return;
+      if (menuOpen()) menu();
     }, { signal });
     doc.addEventListener("pointermove", event => {
       if (!minimal() || event.clientY >= win.innerHeight - Math.min(58, win.innerHeight * .35) ||
@@ -477,10 +585,12 @@
     doc.addEventListener("keydown", e => {
       if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
       if (e.code === "Tab") { keyboardFocus = true; show(); return; }
+      if (siteMenu.contains(e.target) && e.target.matches("select,input") &&
+          !["Escape", "KeyS", "KeyP"].includes(e.code)) return;
       if ((e.target === opacity || e.target === volume) && e.code.startsWith("Arrow")) return;
       if (e.code === "Space" && keyboardFocus && e.target.tagName === "BUTTON") return;
       if (e.code === "Escape") {
-        if (!speeds.hidden || !sizes.hidden || !volumePanel.hidden) menu();
+        if (menuOpen() || !volumePanel.hidden) menu();
         else if (doc.fullscreenElement) fullscreen();
         else close();
       } else if (e.code === "Space") { if (!e.repeat) togglePlay(); }
@@ -488,6 +598,8 @@
       else if (e.code === "ArrowRight") send("skip", 10);
       else if (e.code === "ArrowUp") speed(e.shiftKey ? "speed-fine-up" : "speed-up");
       else if (e.code === "ArrowDown") speed(e.shiftKey ? "speed-fine-down" : "speed-down");
+      else if (e.code === "KeyS") { if (!e.repeat) menu(siteMenu); }
+      else if (e.code === "KeyP") { if (!e.repeat) hooks.togglePin(e); }
       else if (e.code === "KeyR") { if (!e.repeat) send("replay"); }
       else if (e.code === "KeyF") { if (!e.repeat) fullscreen(); }
       else if (e.key === "0") speed(1);
@@ -506,6 +618,9 @@
       win.clearTimeout(hintTimer);
       win.clearTimeout(resizeTimer);
       win.clearTimeout(releaseTimer);
+      if (!siteMenu.hidden) send("site", "close");
+      root.remove();
+      doc.body.classList.remove("quiet");
     }, { once: true });
 
     function update(rateChanged) {
@@ -516,6 +631,7 @@
       if (rateChanged) updateSpeed();
     }
     function sourceChanged(next) {
+      if (!siteMenu.hidden) menu();
       cancelGesture(false);
       if (volumeFrame != null) win.cancelAnimationFrame(volumeFrame);
       volumeFrame = null;
@@ -532,7 +648,7 @@
     update(true);
     if (minimal()) hide();
     else show();
-    return { canvas, cycle, flash, fail, displayCaption, update, sourceChanged };
+    return { cancelGesture, siteControls, cycle, flash, fail, displayCaption, update, sourceChanged, get failed() { return failed; } };
   }
 
   globalThis.createLevitateControls = controls;

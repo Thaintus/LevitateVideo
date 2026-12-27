@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>Levitate Video 原站控制检查</title>
+<style>
+  body { max-width: 680px; margin: 2rem auto; font: 16px/1.6 system-ui; }
+  video { display: block; width: 100%; background: #122033; aspect-ratio: 16 / 9; }
+  .quality-selector { display: inline-block; cursor: pointer; }
+  .quality-selector:not(:hover) div { display: none; }
+  button, select { font: inherit; }
+</style>
+<h1>原站控制检查</h1>
+<p id="result">正在检查…</p>
+<main class="video-player">
+  <video muted autoplay playsinline></video>
+  <button aria-pressed="false" id="mirror">左右翻转</button>
+  <div class="quality-selector">画质
+    <div><button aria-pressed="true" data-quality="360">360p</button><button aria-pressed="false" data-quality="180">180p</button></div>
+  </div>
+  <select aria-label="颜色"><option>蓝色</option><option>绿色</option><option disabled>不可用</option></select>
+  <button aria-controls="choices">设置</button>
+  <button disabled>跳过片头</button>
+  <button hidden>不显示</button>
+  <form hidden><button>提交表单</button></form>
+</main>
+<div role="menu" id="choices" hidden><button role="menuitem">重置颜色</button></div>
+<p>加载扩展后可在此页打开浮窗，按 S 翻转箭头、切换画质或颜色，再按 P 置顶或取消置顶。关窗后原视频应继续显示相同的画面。</p>
+<script src="../src/site-controls.js"></script>
+<script>
+  const $ = selector => document.querySelector(selector);
+  const canvas = document.createElement("canvas");
+  const ctx = canvas.getContext("2d");
+  const video = $("video");
+  let height = 360;
+  function render() {
+    if (canvas.height !== height) {
+      canvas.height = height;
+      canvas.width = height * 16 / 9;
+    }
+    ctx.fillStyle = $("select").selectedIndex ? "#126447" : "#194678";
+    ctx.fillRect(0, 0, canvas.width, height);
+    ctx.fillStyle = "white";
+    ctx.textAlign = "center";
+    ctx.font = height / 6 + "px system-ui";
+    ctx.fillText(($("#mirror").ariaPressed === "true" ? "← " : "→ ") + height + "p", canvas.width / 2, height * .55);
+    ctx.fillRect(0, height - 6, canvas.width * (performance.now() % 5000) / 5000, 6);
+  }
+  render();
+  video.srcObject = canvas.captureStream(12);
+  setInterval(render, 100);
+  function toggle() { this.ariaPressed = String(this.ariaPressed !== "true"); }
+  $("#mirror").onclick = toggle;
+  $(".quality-selector").onclick = e => {
+    if (!e.target.dataset.quality) return;
+    height = Number(e.target.dataset.quality);
+    for (const option of document.querySelectorAll("[data-quality]")) option.ariaPressed = String(option === e.target);
+  };
+  $("[aria-controls]").onclick = () => { $("#choices").hidden = !$("#choices").hidden; };
+  $("#choices button").onclick = () => { $("select").selectedIndex = 0; $("#choices").hidden = true; };
+
+  let controls, changed = 0;
+  const panel = createLevitateSiteControls(video, 1, data => { controls = data.controls; }, () => {}, () => {});
+  const find = label => controls.find(item => item.label === label);
+  function check(ok, label) {
+    if (ok) return;
+    $("#result").textContent = "未通过 · " + label;
+    throw Error(label);
+  }
+  function command(label, value) {
+    const item = find(label);
+    check(item, label);
+    const option = item.options?.[value];
+    return { id: String(item.id), session: 1, label, value, optionId: option?.id, optionLabel: option?.label };
+  }
+  $("select").onchange = () => changed++;
+  check(!find("不显示") && !find("提交表单") && !find("重置颜色") && find("跳过片头").disabled, "可见性和禁用状态");
+  panel.activate(command("画质", 1));
+  check(height === 180, "折叠的画质菜单");
+  panel.activate(command("画质", 0));
+  panel.activate(command("颜色", 1));
+  panel.activate(command("颜色", 2));
+  check(changed === 1 && $("select").selectedIndex === 1, "选择事件及禁用选项");
+  panel.activate(command("设置"));
+  panel.activate(command("重置颜色"));
+  check(!find("重置颜色") && !$("select").selectedIndex, "动态菜单");
+  const action = command("左右翻转");
+  const replacement = $("#mirror").cloneNode(true);
+  replacement.onclick = toggle;
+  $("#mirror").replaceWith(replacement);
+  panel.activate(action);
+  check(replacement.ariaPressed === "false", "同名按钮替换");
+  panel.activate(command("左右翻转"));
+  check(replacement.ariaPressed === "true", "新按钮");
+  replacement.click();
+  const last = command("左右翻转");
+  panel.stop();
+  panel.activate(last);
+  check(replacement.ariaPressed === "false", "关闭后忽略旧命令");
+  $("#result").textContent = "原站按钮、选项和过期操作检查通过";
+</script>
+</html>

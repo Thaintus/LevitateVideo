@@ -109,6 +109,13 @@ async function siteSpeed(message, sender) {
 }
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message?.type === "return-to-page" && sender.tab) {
+    // 只回到发起会话的来源标签，不接受网页传入的 URL 或标签号。
+    chrome.tabs.update(sender.tab.id, { active: true })
+      .then(tab => chrome.windows.update(tab.windowId, { focused: true }))
+      .then(() => sendResponse(true), () => sendResponse(false));
+    return true;
+  }
   if (message?.type === "read-settings") {
     getSettings().then(sendResponse, () => sendResponse(null));
     return true;

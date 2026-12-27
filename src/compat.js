@@ -120,31 +120,30 @@
       doc.title = "Levitate Video";
       doc.documentElement.lang = "zh-CN";
       try { win.history.replaceState(null, "", location.origin + "/"); } catch {}
-      try {
-        const sheet = new doc.defaultView.CSSStyleSheet();
-        sheet.replaceSync(css);
-        doc.adoptedStyleSheets = [sheet];
-      } catch {
-        const style = doc.createElement("style");
-        style.textContent = css;
-        doc.head.append(style);
-      }
       win.addEventListener("pagehide", finish, { once: true, signal: abort.signal });
-      win.addEventListener("focus", hooks.focused, { signal: abort.signal });
-      let source, pollLayout;
-      const ui = createLevitateControls(win, video, settings, {
+      let source, pollLayout, bindMirror;
+      const view = createLevitateView(win, () => video, settings, {
+        css, focus: hooks.focused, confirmPin: hooks.confirmPin, changed: () => bindMirror?.(),
         send: (type, value) => source?.command(type, value),
       }, abort.signal, close);
       source = createLevitateSource(video, settings, hooks, {
-        close, focus: () => win.focus(), flash: ui.flash, caption: ui.displayCaption,
+        close, focus: () => view.win.focus(), flash: text => view.ui.flash(text), caption: view.displayCaption,
+        site: data => view.ui.siteControls(data),
         bind(current, binding, cover, fail) {
           video = current;
-          ui.sourceChanged(video);
-          return mirror(video, win, ui.canvas, binding, fail, cover);
+          view.ui.sourceChanged(video);
+          let poll;
+          bindMirror = () => {
+            if (binding.aborted) return;
+            const active = AbortSignal.any([binding, view.signal]);
+            poll = mirror(video, view.win, view.canvas, active, fail, cover);
+          };
+          bindMirror();
+          return missing => poll?.(missing);
         },
-        state: event => ui.update(!event || event.type === "ratechange"),
+        state: event => view.ui.update(!event || event.type === "ratechange"),
         fail(reason) {
-          ui.fail(reason === "protected" ? "此视频需要在原网页观看" :
+          view.ui.fail(reason === "protected" ? "此视频需要在原网页观看" :
             reason === "draw" ? "无法显示当前画面，请回到原网页" :
             reason === "error" ? "视频加载失败，请回到原网页" : "原播放器已移除，请在新视频上重新打开");
         },
@@ -159,7 +158,8 @@
         source.poll();
       }, 1000);
       return {
-        win, close, cycle: ui.cycle, flash: ui.flash, get video() { return video; },
+        win, close, focus: () => view.win.focus(),
+        cycle: () => view.ui.cycle(), flash: text => view.ui.flash(text), get video() { return video; },
         get temporary() { return source.temporary; },
         cancelTemporary: source.cancelTemporary,
       };

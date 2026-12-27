@@ -111,6 +111,7 @@
           send("state", { video: snapshot(video), redraw });
         },
         caption: text => send("captions", { text }),
+        site: data => send("site", { data }),
       }, signal);
       if (signal.aborted) return;
       monitor = setInterval(() => {
