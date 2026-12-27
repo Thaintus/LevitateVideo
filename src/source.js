@@ -6,13 +6,13 @@
   // canvas 不含浏览器或站点合成的字幕。优先使用原生轨道，只在明确的字幕容器内读取文本。
   function bindCaptions(video, display, signal) {
     const tracks = video.textTracks;
-    let showing = [], overlay, previous;
-    const observer = new MutationObserver(render);
+    let showing = [], overlay, observer, previous;
     function render() {
       const lines = [];
       for (const track of showing) {
-        for (const cue of Array.from(track.activeCues || [])) {
-          const text = cue.getCueAsHTML?.().textContent || cue.text;
+        if (!track.activeCues) continue;
+        for (const cue of track.activeCues) {
+          const text = /[<&]/.test(cue.text) ? cue.getCueAsHTML?.().textContent || cue.text : cue.text;
           if (text) lines.push(text);
         }
       }
@@ -28,14 +28,15 @@
     }
     function findOverlay() {
       // 部分播放器在开启字幕后才创建容器。复用换集巡检，避免观察整个网页。
-      const player = video.closest(".dplayer, .plyr, .video-js, .html5-video-player, .bpx-player-container, .art-video-player");
-      const next = !showing.length && player?.querySelector(
+      const player = showing.length ? null : video.closest(".dplayer, .plyr, .video-js, .html5-video-player, .bpx-player-container, .art-video-player");
+      const next = player?.querySelector(
         ".dplayer-subtitle, .plyr__captions, .vjs-text-track-display, .ytp-caption-window-container, .bpx-player-subtitle-wrap, .art-subtitle"
       );
-      if (next === overlay) return;
-      observer.disconnect();
+      if (next === overlay) return false;
+      observer?.disconnect();
       overlay = next;
       if (overlay instanceof HTMLElement) {
+        observer ??= new MutationObserver(render);
         observer.observe(overlay, {
           childList: true, characterData: true, subtree: true, attributes: true,
           attributeFilter: ["hidden", "class"],
@@ -43,6 +44,7 @@
         if (player.matches(".plyr")) observer.observe(player, { attributeFilter: ["class"] });
       }
       render();
+      return true;
     }
     function detach() {
       for (const track of showing) track.removeEventListener("cuechange", render);
@@ -53,13 +55,12 @@
       showing = Array.from(tracks).filter(track =>
         track.mode === "showing" && (track.kind === "subtitles" || track.kind === "captions"));
       for (const track of showing) track.addEventListener("cuechange", render);
-      findOverlay();
-      render();
+      if (!findOverlay()) render();
     }
     for (const event of ["change", "addtrack", "removetrack"]) {
       tracks.addEventListener(event, sync, { signal });
     }
-    signal.addEventListener("abort", () => { observer.disconnect(); detach(); }, { once: true });
+    signal.addEventListener("abort", () => { observer?.disconnect(); detach(); }, { once: true });
     sync();
     return findOverlay;
   }
@@ -314,7 +315,7 @@
       if (video.isConnected && video.ownerDocument === document) {
         if (place.parent !== video.parentNode) place = locationOf(video);
         findCaptions?.();
-        site?.inspect();
+        site?.poll();
         if (missing) update();
         reconnect?.(missing > 0);
         missing = 0;

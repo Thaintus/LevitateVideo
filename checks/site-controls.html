@@ -80,6 +80,14 @@
   panel.activate(command("颜色", 1));
   panel.activate(command("颜色", 2));
   check(changed === 1 && $("select").selectedIndex === 1, "选择事件及禁用选项");
+  const beforeReset = controls;
+  $("select").onchange = () => { $("select").selectedIndex = 1; };
+  panel.activate(command("颜色", 0));
+  check(controls !== beforeReset && find("颜色").value === 1, "原站拒绝切换时回传实际值");
+  $("select").onchange = null;
+  $("select").selectedIndex = 0;
+  panel.poll();
+  check(find("颜色").value === 0, "脚本直接修改选项");
   panel.activate(command("设置"));
   panel.activate(command("重置颜色"));
   check(!find("重置颜色") && !$("select").selectedIndex, "动态菜单");
@@ -96,6 +104,16 @@
   panel.stop();
   panel.activate(last);
   check(replacement.ariaPressed === "false", "关闭后忽略旧命令");
+  // 去掉表单控件后，挂在播放器外的菜单仍然需要及时更新。
+  const select = $("select");
+  select.remove();
+  const linked = createLevitateSiteControls(video, 2, data => { controls = data.controls; }, () => {}, () => {});
+  $("#choices").hidden = false;
+  linked.poll();
+  check(find("重置颜色"), "外接菜单展开");
+  linked.stop();
+  $("#choices").hidden = true;
+  $("[aria-controls]").before(select);
   $("#result").textContent = "原站按钮、选项和过期操作检查通过";
 </script>
 </html>

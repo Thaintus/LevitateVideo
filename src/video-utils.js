@@ -27,5 +27,31 @@
     return Number.isFinite(end) && end > start ? { start, end } : null;
   }
 
-  globalThis.levitateVideoTools = { dimensions, clock, seekBounds };
+  // 定时取帧最多等 200 毫秒。到达上限时，优先让视频回调唤醒稀疏画面。
+  const MAX_FRAME_INTERVAL = 200;
+  // 后台视频帧计数会成批更新。按一段时间内实际播放的帧数估算间隔，避免逐帧猜测。
+  function frameInterval(video) {
+    let at = -Infinity, frames = 0, interval = 15;
+    return (now, stalled = false) => {
+      const elapsed = now - at;
+      if (!stalled && elapsed < 650) return interval;
+      const count = video.getVideoPlaybackQuality?.().totalVideoFrames;
+      if (elapsed < 2000 && count > frames) {
+        const sample = elapsed / (count - frames);
+        // 小幅波动平滑处理，倍速或片源变化则直接跟随。
+        const next = Math.abs(sample - interval) < interval * .35 ? (2 * interval + sample) / 3 : sample;
+        interval = Math.max(15, Math.min(MAX_FRAME_INTERVAL, next));
+      } else if (elapsed >= 2000 || !count || count < frames) {
+        interval = 15;
+      } else if (!document.hidden) {
+        // 可见视频一段时间没有新帧，常见于幻灯片。后台计数可能停住，沿用上次估值。
+        interval = MAX_FRAME_INTERVAL;
+      }
+      at = now;
+      frames = count;
+      return interval;
+    };
+  }
+
+  globalThis.levitateVideoTools = { dimensions, clock, seekBounds, frameInterval, MAX_FRAME_INTERVAL };
 })();

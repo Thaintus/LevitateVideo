@@ -146,6 +146,7 @@
   let toast, toastTimer;
   function dismiss() {
     clearTimeout(toastTimer);
+    toastTimer = null;
     toast?.remove();
     toast = null;
   }
@@ -174,8 +175,8 @@
     toast.attachShadow({ mode: "closed" }).append(label);
     document.documentElement.append(toast);
     toastTimer = setTimeout(dismiss, retry ? 10000 : 1500);
-    const current = toast;
-    return () => { if (toast === current) dismiss(); };
+    const current = toastTimer;
+    return () => { if (toastTimer === current) dismiss(); };
   }
 
   function run(command, id, options, retrying = false) {
@@ -201,7 +202,6 @@
       }
       const create = options?.compatibility ? globalThis.createLevitatePlayer : globalThis.createLevitateProjection;
       if (!options || !create) return { error: "changed" };
-      const previous = session;
       let player;
       player = create(video, options, {
         setSpeed, recall,
@@ -217,6 +217,8 @@
         closed: () => { if (session === player) session = null; },
       });
       if (player.error === "blocked" && !retrying) {
+        // 仅拦截重试需要记住旧会话，避免兼容窗的长期回调保留第一段视频。
+        const previous = session;
         notify("小窗被拦截，点击重试", () => {
           if ((session && session !== previous) || !chrome.runtime?.id) return;
           const result = run(command, id, options, true);
@@ -224,8 +226,8 @@
         });
       }
       if (player.error) return player;
+      session?.close();
       session = player;
-      previous?.close();
       recall(video);
       return player.ready || { opened: true };
     }

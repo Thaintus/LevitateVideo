@@ -1,7 +1,7 @@
 {
   "name": "Levitate Video",
   "description": "用独立浮窗观看网页视频，默认不置顶，可随时切换置顶。支持原站播放器控制、字幕选择、自由缩放和按网站记忆倍速。",
-  "version": "3.7.0",
+  "version": "3.7.1",
   "incognito": "split",
   "minimum_chrome_version": "116",
   "icons": {

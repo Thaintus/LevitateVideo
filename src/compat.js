@@ -1,16 +1,17 @@
 // 仅当用户主动切换到兼容窗口时注入，复用已连接的来源脚本和播放控制。
 (() => {
   if (globalThis.createLevitatePlayer) return;
-  const { dimensions } = globalThis.levitateVideoTools;
+  const { dimensions, frameInterval, MAX_FRAME_INTERVAL } = globalThis.levitateVideoTools;
 
   // 只画可见范围所需的像素，不读取、编码或导出画面。
   // 网页可见时随视频帧刷新；网页退入后台时改用可见小窗自己的刷新时钟。
   function mirror(video, win, canvas, signal, fail, cover) {
     const ctx = canvas.getContext("2d", { alpha: false });
     if (!ctx) throw new Error("canvas");
-    let frame = null, animation = null, watchdog = null, lastFrame = 0;
-    let width = 0, height = 0, paintedAt = -Infinity, waiting = false;
+    let frame = null, timer = null, watchdog = null, lastFrame = 0;
+    let width = 0, height = 0, nextAt = 0, waiting = false;
     const doc = win.document;
+    const measure = frameInterval(video);
     function fit() {
       if (!video.videoWidth || !video.videoHeight) return;
       const scale = Math.min(1, win.devicePixelRatio * Math.min(
@@ -33,22 +34,22 @@
     }
     function cancel() {
       if (frame !== null) video.cancelVideoFrameCallback(frame);
-      if (animation !== null) win.cancelAnimationFrame(animation);
+      if (timer !== null) win.clearTimeout(timer);
       if (watchdog !== null) win.clearTimeout(watchdog);
-      frame = animation = watchdog = null;
+      frame = timer = watchdog = null;
+      nextAt = 0;
     }
     function active() {
       return !signal.aborted && !waiting && !doc.hidden && !video.paused && !video.ended && video.isConnected;
     }
-    function fromWindow(now) {
-      animation = null;
+    function fromWindow() {
+      timer = null;
       if (!active()) return;
-      // 原标签被隐藏时合成帧回调可能暂停，限制高刷新率显示器上的重复绘制。
-      if (now === undefined || now - paintedAt >= 15) {
-        paintedAt = now ?? -Infinity;
-        paint();
-      }
-      if (!signal.aborted) animation = win.requestAnimationFrame(fromWindow);
+      // 原页隐藏时按实际视频帧率唤醒，避免每次屏幕刷新都重复绘制。
+      const now = performance.now(), step = measure(now);
+      nextAt = Math.max(nextAt || now, now - step * .5) + step;
+      paint();
+      if (!signal.aborted) timer = win.setTimeout(fromWindow, Math.ceil(nextAt - performance.now()));
     }
     function fromVideo() {
       frame = null;
@@ -57,15 +58,22 @@
       if (signal.aborted) return;
       frame = video.requestVideoFrameCallback(fromVideo);
       lastFrame = performance.now();
+      measure(lastFrame);
       if (watchdog === null) watchdog = win.setTimeout(checkFrames, 300);
     }
     // 源视频滚出视口或所在 frame 不再提交合成帧时，仍能从小窗刷新。
     function checkFrames() {
       watchdog = null;
       if (!active()) return;
-      const remaining = 300 - (performance.now() - lastFrame);
+      const now = performance.now(), elapsed = now - lastFrame;
+      const slow = elapsed >= 300 && measure(now, true) >= MAX_FRAME_INTERVAL;
+      const remaining = (slow ? 1000 : 300) - elapsed;
       if (remaining > 0) watchdog = win.setTimeout(checkFrames, Math.ceil(remaining));
-      else { cancel(); fromWindow(); }
+      else {
+        cancel();
+        if (slow) fromVideo();
+        else fromWindow();
+      }
     }
     function refresh() {
       cancel();
@@ -88,7 +96,7 @@
     return function reconnect(wasDetached) {
       // 节点在两次巡检之间被移除又插回时，帧回调可能已停且没有新的 playing 事件。
       if (waiting && video.readyState >= 3) waiting = false;
-      if (wasDetached || (active() && frame === null && animation === null)) refresh();
+      if (wasDetached || (active() && frame === null && timer === null)) refresh();
     };
   }
 

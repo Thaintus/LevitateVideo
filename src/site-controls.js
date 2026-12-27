@@ -88,7 +88,9 @@
     if (!label || SENSITIVE.test(label) || BASIC.test(label)) return;
     const disabled = el.matches(":disabled, .disabled, .is-disabled") || !!el.closest('[aria-disabled="true"]');
     const inMenu = !!el.closest(MENU) || el.matches('[role^="menuitem"],[role="option"]');
-    const info = { label, disabled, inMenu };
+    const info = { label };
+    if (disabled) info.disabled = true;
+    if (inMenu) info.inMenu = true;
     const detail = el.querySelector(".ytp-menuitem-content, .plyr__menu__value")?.innerText.trim();
     if (detail && detail.length <= 24) info.detail = detail;
     if (el.tagName === "SELECT") {
@@ -115,11 +117,18 @@
   globalThis.createLevitateSiteControls = (video, session, display, flash, prepareQuality) => {
     let last = "", timer, stopped = false, serial = 0;
     const ids = new WeakMap();
+    // 静态菜单（如长选集列表）不必每秒重新构建。只等第一次变动，随后交给原有巡检。
+    let checkAt = 0, loop;
+    let observer;
+    function invalidate() {
+      observer?.disconnect();
+      checkAt = 0;
+    }
     function idOf(node) {
       if (!ids.has(node)) ids.set(node, ++serial);
       return ids.get(node);
     }
-    function collect() {
+    function collect(watch = false) {
       const next = [];
       const area = areaOf(video);
       const roots = new Set(area ? [area] : []);
@@ -189,13 +198,22 @@
       if (Number.isFinite(video.duration) && !next.some(item => /循环|loop/i.test(item.info.label))) {
         next.push({ loop: true, info: { id: "loop", native: true, label: "循环播放", active: video.loop } });
       }
+      // 只缓存独立的静态菜单。外接菜单或标签可能在容器外替换，表单和轨道也可直接改值。
+      if (watch && roots.size === 1 && area?.contains(video) && !video.textTracks.length && !video.audioTracks?.length &&
+          !area.querySelector("input,select,.dplayer-setting-item,[aria-controls],[aria-labelledby]")) {
+        observer ??= new MutationObserver(invalidate);
+        observer.observe(area, { attributes: true, childList: true, characterData: true, subtree: true });
+        loop = video.loop;
+        checkAt = performance.now() + 5000; // 定期复核外部 CSS 影响。
+      }
       return next;
     }
     function inspect() {
       if (stopped) return;
+      invalidate();
       let controls = [];
       try {
-        if (video.isConnected) controls = collect().map(item => item.info);
+        if (video.isConnected) controls = collect(true).map(item => item.info);
       } catch { /* 不兼容的网页控件不能影响画面传送和换集。 */ }
       const key = JSON.stringify(controls);
       if (last !== key) {
@@ -218,6 +236,8 @@
         }
         const { info, el, choices, tracks, audio, loop } = item;
         const value = action.value;
+        // 下拉框或滑块已经在浮窗改变。原站拒绝操作时也要回传原值。
+        if (info.options || info.range) last = "";
         if ((info.options && /画质|清晰度|分辨率|quality|resolution/i.test(info.label)) ||
             el?.matches('[data-plyr="quality"], [data-quality], .quality-item') ||
             (info.inMenu && /^\d{3,4}p\b/i.test(info.label))) prepareQuality();
@@ -242,11 +262,15 @@
       timer = setTimeout(inspect, 160);
       inspect();
     }
+    function poll() {
+      if (video.loop !== loop || performance.now() >= checkAt || video.textTracks.length || video.audioTracks?.length) inspect();
+    }
     function stop() {
       stopped = true;
+      invalidate();
       clearTimeout(timer);
     }
     inspect();
-    return { inspect, activate, stop };
+    return { poll, activate, stop };
   };
 })();

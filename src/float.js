@@ -8,10 +8,12 @@
   const exit = document.getElementById("exit");
   const controller = new AbortController();
   const { signal } = controller;
+  const { MAX_FRAME_INTERVAL } = globalThis.levitateVideoTools;
   let link, frames, view, ctx, pending = null, images = false, binary = false;
-  let requested = false, force = true, lastRequest = -Infinity, timeout, animation, firstFrame = false;
+  let checking = false, force = true, lastRequest = -Infinity, timeout, alarm, firstFrame = false;
   let revision = 0, seq = 0, interval = 15;
-  let watchdog, deadline, width, height;
+  let watchdog, deadline;
+  const request = { type: "frame", force: true, seq: 0, width: 0, height: 0 };
   let surface = window, closing = false;
   const video = {};
   const lastKey = chrome.extension.inIncognitoContext ? "privateFloat" : "lastFloat";
@@ -64,9 +66,10 @@
   signal.addEventListener("abort", () => {
     clearTimeout(timeout);
     clearTimeout(watchdog);
-    surface.cancelAnimationFrame(animation);
+    surface.clearTimeout(alarm);
     frames?.close();
-    pending = null;
+    frames = view = ctx = pending = null;
+    surface = window;
   }, { once: true });
 
   // chrome.windows 使用外框尺寸，按实际边框差值补偿视频可用区域。
@@ -95,11 +98,11 @@
 
   // 由可见的小窗发起下一帧请求。等待上一帧消费完成后再发，避免生产快于显示。
   function viewport() {
-    width = Math.ceil(surface.innerWidth * surface.devicePixelRatio);
-    height = Math.ceil(surface.innerHeight * surface.devicePixelRatio);
+    request.width = Math.ceil(surface.innerWidth * surface.devicePixelRatio);
+    request.height = Math.ceil(surface.innerHeight * surface.devicePixelRatio);
     schedule(true);
   }
-  // 活跃播放只保留一只超时计时器，不为每一帧创建和取消定时器。
+  // 连续播放时只移动传输截止时间，复用同一个超时计时器。
   function checkFrame() {
     watchdog = null;
     if (!pending || surface.document.hidden || signal.aborted) return;
@@ -114,28 +117,43 @@
     return force ? video.readyState >= 2 : video.readyState >= 3 && !video.paused && !video.ended;
   }
   function schedule(redraw = false) {
-    if (redraw) force = true;
-    if (!view || requested || (!frames && !images) || !canDraw()) return;
-    requested = true;
-    animation = surface.requestAnimationFrame(requestFrame);
+    if (redraw) {
+      force = true;
+      surface.clearTimeout(alarm);
+      alarm = null;
+    }
+    if (!view || checking || alarm != null || (!frames && !images) || !canDraw()) return;
+    // 可见视频由源端等新帧。后台和 JPEG 只等剩余的帧间隔，避免依赖可能暂停的窗口动画。
+    const delay = lastRequest + (images ? 55 : interval) - performance.now();
+    if (force || delay <= 0) return requestFrame();
+    alarm = surface.setTimeout(requestFrame, Math.ceil(delay));
   }
-  function requestFrame(now) {
-    requested = false;
+  function requestFrame() {
+    alarm = null;
     if (!canDraw()) return;
-    // 一些桌面环境最小化后仍报告 visible，动画时钟降到约 1 Hz。仅在长间隔后核对窗口状态。
+    const now = performance.now();
+    // 部分桌面最小化后仍报告 visible。时钟明显变慢时再核对，不给静止视频定时取帧。
     if (surface === window && !force && now - lastRequest > 500) {
-      lastRequest = now;
-      requested = true;
+      const binding = view.signal;
+      checking = true;
       chrome.windows.getCurrent().then(win => {
-        requested = false;
-        schedule(win.state !== "minimized");
+        if (binding.aborted) return;
+        checking = false;
+        if (win.state === "minimized") {
+          if (canDraw()) alarm = surface.setTimeout(requestFrame, 750);
+          return;
+        }
+        // 慢帧视频也可能间隔很长，不强制重复当前画面。
+        lastRequest = performance.now();
+        schedule();
       }, close);
       return;
     }
-    // JPEG 每帧都要编码和解码，限制到约 18 次/秒。暂停跳转、恢复和缩放仍能立即刷新。
-    if (!force && now - lastRequest < (images ? 55 : interval)) return schedule();
-    const request = { type: "frame", force, seq: ++seq, width, height };
-    lastRequest = now;
+    const step = images ? 55 : interval;
+    request.force = force;
+    request.seq = ++seq;
+    // 补偿定时器的取整偏差，不追赶长时间停顿期间欠下的帧。
+    lastRequest = force || images || !step ? now : Math.max(lastRequest + step, now - step * .5);
     force = false;
     pending = images ? "image" : "bitmap";
     deadline = performance.now() + 3500;
@@ -157,20 +175,33 @@
     pending = null;
     schedule(true);
   }
-  async function receiveFrame(message, route) {
+  function receiveFrame(message, route) {
     if (signal.aborted || pending !== route || message.seq !== seq) {
       message.bitmap?.close();
       return;
     }
-    if (route === "bitmap") interval = bounded(message.interval, 15, 200, 15);
-    let image = message.bitmap;
+    if (route === "bitmap") interval = bounded(message.interval, 0, MAX_FRAME_INTERVAL, 15);
+    else if (message.type === "image" && !surface.document.hidden) return decode(message);
+    present(message.bitmap);
+  }
+  // 仅 JPEG 通道需要异步解码，普通位图接收无需每帧创建 Promise。
+  async function decode(message) {
     try {
-      if (message.type === "empty" || surface.document.hidden) return;
-      if (route === "image") {
-        const blob = binary ? message.data : await (await fetch(message.data)).blob();
-        image = await createImageBitmap(blob);
-        if (signal.aborted || message.seq !== seq) return;
-      }
+      const blob = binary ? message.data : await (await fetch(message.data)).blob();
+      if (signal.aborted || message.seq !== seq) return;
+      const image = await createImageBitmap(blob);
+      if (signal.aborted || message.seq !== seq) return image.close();
+      present(image);
+    } catch {
+      if (!signal.aborted && message.seq === seq) problem("无法显示这段视频，请尝试兼容窗口。", true);
+    }
+  }
+  function present(image) {
+    // 绘制失败时可能立即发起 JPEG 请求，先结束旧请求，避免清掉新请求。
+    pending = null;
+    try {
+      // 生成或解码位图期间可能已耗尽缓冲，不再用晚到的旧帧覆盖最后画面。
+      if (!image || surface.document.hidden || (!request.force && video.readyState < 3)) return;
       const canvas = view.canvas;
       if (canvas.width !== image.width) canvas.width = image.width;
       if (canvas.height !== image.height) canvas.height = image.height;
@@ -183,16 +214,11 @@
         send("displayed", revision);
       }
     } catch {
-      if (message.seq === seq) {
-        if (route === "bitmap") useImages();
-        else problem("无法显示这段视频，请尝试兼容窗口。", true);
-      }
+      if (images) problem("无法显示这段视频，请尝试兼容窗口。", true);
+      else useImages();
     } finally {
       image?.close();
-      if (message.seq === seq) {
-        pending = null;
-        schedule();
-      }
+      schedule();
     }
   }
 
@@ -290,12 +316,14 @@
   chrome.runtime.onMessage.addListener(focusPinned);
   signal.addEventListener("abort", () => chrome.runtime.onMessage.removeListener(focusPinned), { once: true });
   function bindView() {
-    // 两个窗口的动画时钟起点不同。先取消旧请求，以当前可见窗口驱动单帧传输。
-    surface.cancelAnimationFrame(animation);
+    // 置顶和取消置顶时撤销旧窗口的等待，改由当前可见窗口请求画面。
+    surface.clearTimeout(alarm);
     surface = view.win;
-    requested = false;
+    checking = false;
+    alarm = null;
     lastRequest = -Infinity;
     surface.addEventListener("resize", viewport, { signal: view.signal });
+    surface.addEventListener("blur", () => { lastRequest = -Infinity; }, { signal: view.signal });
     surface.document.addEventListener("visibilitychange", () => {
       if (surface.document.hidden) return;
       if (pending && watchdog == null) {
@@ -316,7 +344,7 @@
     link.onMessage.addListener(receive);
     link.onDisconnect.addListener(() => {
       const error = chrome.runtime.lastError;
-      if (error && !view) connectionFailed();
+      if (error && !view && !signal.aborted) connectionFailed();
       else close();
     });
   } catch {

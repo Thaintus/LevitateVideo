@@ -1,22 +1,29 @@
-// 每个源节点独占一个绘图缓冲区，收到下一次请求才继续绘制。
+// 每次最多接收一个取帧请求。可见视频跟随实际呈现回调，后台或无回调时由浮窗定时请求。
 (() => {
   if (globalThis.createLevitateFrames) return;
+  const { frameInterval, MAX_FRAME_INTERVAL } = globalThis.levitateVideoTools;
   globalThis.createLevitateFrames = (video, send, signal) => {
-    let canvas, context, lastCount, paintedAt = -Infinity, direct;
-    let callback, timer, reader, waiting, jpegSide = 1280;
-    let sampleCount = 0, sampleAt = 0, interval = 15;
+    const measure = frameInterval(video);
+    let canvas, context, reader, jpegSide = 1280, useBitmap = true;
+    let waiting, target, callback, timer, deadline, retryAt = 0, nextAt = 0;
+    const size = { resizeWidth: 0, resizeHeight: 0 };
+
     function cancelWait() {
       if (callback != null) video.cancelVideoFrameCallback(callback);
-      clearTimeout(timer);
-      callback = waiting = null;
+      callback = waiting = target = null;
     }
     signal.addEventListener("abort", () => {
       cancelWait();
+      clearTimeout(timer);
       reader?.abort();
       if (canvas) canvas.width = 0;
       canvas = context = reader = null;
     }, { once: true });
-    document.addEventListener("visibilitychange", () => waiting?.(), { signal });
+    document.addEventListener("visibilitychange", () => {
+      retryAt = 0;
+      if (waiting) resume();
+    }, { signal });
+    video.addEventListener("pause", resume, { signal });
 
     function encode(request, started) {
       // 备用通道异步编码，避免在网页主线程同步生成整张 JPEG 字符串。
@@ -41,39 +48,50 @@
         file.readAsDataURL(blob);
       }, "image/jpeg", .88);
     }
-    function draw(request, pipe, resumed = false) {
+    function synced(now) {
+      return !document.hidden && video.isConnected && video.readyState >= 3 && !video.paused && !video.ended &&
+        video.requestVideoFrameCallback && now >= retryAt;
+    }
+    function resume() {
+      const request = waiting, pipe = target;
+      cancelWait();
+      if (request) paint(request, pipe);
+    }
+    function onFrame(now) {
+      callback = null;
+      // 上限约 60 帧，允许一次刷新周期的抖动，避免误丢相邻的有效帧。
+      if (target && nextAt - now > 17) {
+        callback = video.requestVideoFrameCallback(onFrame);
+        return;
+      }
+      nextAt = Math.max(now, nextAt) + 1000 / 60;
+      resume();
+    }
+    function checkWait() {
+      timer = null;
+      if (!waiting) return;
+      const now = performance.now();
+      const remaining = deadline - now;
+      if (remaining > 0) {
+        timer = setTimeout(checkWait, Math.ceil(remaining));
+        return;
+      }
+      // 画面滚出视口或播放器停止提交合成帧时，不让后续每一帧都等超时。
+      if (measure(now, true) < MAX_FRAME_INTERVAL) retryAt = now + 3000;
+      resume();
+    }
+
+    async function paint(request, pipe) {
       if (signal.aborted) return;
       if (video.mediaKeys) return send("protected");
       const seq = request.seq;
-      const empty = () => pipe ? pipe.postMessage({ type: "empty", seq, interval }) : send("empty", { seq });
-      if (!video.isConnected || video.readyState < 2 || !video.videoWidth || !video.videoHeight) return empty();
+      if (!video.isConnected || video.readyState < (request.force ? 2 : 3) || !video.videoWidth || !video.videoHeight) {
+        if (pipe) pipe.postMessage({ type: "empty", seq, interval: 100 });
+        else send("empty", { seq });
+        return;
+      }
       const now = performance.now();
-      const count = video.getVideoPlaybackQuality?.().totalVideoFrames;
-      // 按实际送达的帧率调节浮窗请求频率。后台页面的合成计数可能停住，不能依赖它唤醒。
-      if (count && now - sampleAt >= 500) {
-        if (sampleAt && count > sampleCount) {
-          interval = Math.max(15, Math.min(200, (now - sampleAt) / (count - sampleCount) * .8));
-        } else interval = 15;
-        sampleAt = now;
-        sampleCount = count;
-      }
-      // 后台合成计数可能成批更新，不能把前台等待新帧的阈值照搬到后台。
-      const duplicateWindow = document.hidden ? 30 : Math.max(120, interval * 1.5);
-      const duplicate = count && count === lastCount && now - paintedAt < duplicateWindow;
-      if (!resumed && !request.force && (duplicate || !pipe || interval > 65)) {
-        if (!document.hidden && !video.paused && video.requestVideoFrameCallback) {
-          // JPEG 编码和慢放优先等真实的新帧。只等待一次，移出视口或切到后台时也能继续。
-          cancelWait();
-          waiting = () => {
-            cancelWait();
-            draw(request, pipe, true);
-          };
-          callback = video.requestVideoFrameCallback(waiting);
-          timer = setTimeout(waiting, Math.max(100, interval));
-          return;
-        }
-        if (duplicate) return empty();
-      }
+      const step = measure(now);
       const maxSide = pipe ? 3840 : jpegSide;
       const scale = Math.min(1, Math.min(request.width, maxSide) / video.videoWidth,
         Math.min(request.height, maxSide) / video.videoHeight);
@@ -81,26 +99,54 @@
       const height = Math.max(1, Math.round(video.videoHeight * scale));
       let bitmap;
       try {
-        if (direct !== !!pipe) {
-          canvas = pipe ? new OffscreenCanvas(width, height) : document.createElement("canvas");
-          direct = !!pipe;
-          context = canvas.getContext("2d", { alpha: false });
+        // 直接按显示尺寸生成位图。普通路径交给浮窗，JPEG 也优先接收位图而不重绘。
+        if (pipe || useBitmap) {
+          size.resizeWidth = width;
+          size.resizeHeight = height;
+          bitmap = await createImageBitmap(video, size);
+          if (signal.aborted) return bitmap.close();
+          if (pipe) {
+            pipe.postMessage({ type: "bitmap", seq, interval: synced(now) ? 0 : step, bitmap }, [bitmap]);
+            return;
+          }
+        }
+        if (!canvas) {
+          canvas = document.createElement("canvas");
+          context = canvas.getContext(useBitmap ? "bitmaprenderer" : "2d", { alpha: false });
         }
         if (canvas.width !== width) canvas.width = width;
         if (canvas.height !== height) canvas.height = height;
-        context.drawImage(video, 0, 0, width, height);
-        if (pipe) {
-          bitmap = canvas.transferToImageBitmap();
-          pipe.postMessage({ type: "bitmap", seq, interval, bitmap }, [bitmap]);
-        } else encode(request, now);
-        paintedAt = now;
-        lastCount = count;
+        if (bitmap) context.transferFromImageBitmap(bitmap);
+        else context.drawImage(video, 0, 0, width, height);
+        encode(request, now);
       } catch (error) {
         bitmap?.close();
-        if (pipe && error.name !== "SecurityError") send("use-images");
-        else send("restricted");
+        if (signal.aborted) return;
+        if (error.name === "SecurityError" || !useBitmap) return send("restricted");
+        // 位图不可用时仅切换一次。重新创建画布才能切换绘图上下文。
+        useBitmap = false;
+        canvas = context = null;
+        if (pipe) send("use-images");
+        else return paint(request, null);
       }
     }
-    return draw;
+
+    return function draw(request, pipe) {
+      if (signal.aborted) return;
+      if (waiting) cancelWait();
+      const now = performance.now();
+      if (request.force || !synced(now)) {
+        return paint(request, pipe);
+      }
+      waiting = request;
+      target = pipe;
+      callback = video.requestVideoFrameCallback(onFrame);
+      // 连续播放时只移动截止时间，复用已有的超时检查。
+      const step = measure(now);
+      // 极低帧率时延长等待上限，新画面仍会通过帧回调立即唤醒。
+      const delay = step >= MAX_FRAME_INTERVAL ? 1000 : Math.max(150, 2 * step);
+      deadline = now + delay;
+      if (timer == null) timer = setTimeout(checkWait, delay);
+    };
   };
 })();

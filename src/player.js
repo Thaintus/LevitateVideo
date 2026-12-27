@@ -209,9 +209,9 @@
       // 状态变化时保留原来的输入节点，避免下拉选择、拖动和键盘焦点被定时刷新打断。
       siteRows = controls.map((item, index) => {
         const id = String(item.id);
-        const shape = JSON.stringify([item.label, item.options, item.range]);
+        const shape = item.options || item.range ? JSON.stringify([item.options, item.range]) : "";
         let row = previous.get(id);
-        if (row?.shape !== shape) {
+        if (row?.shape !== shape || row.input.title !== item.label) {
           const block = doc.createElement(item.options || item.range ? "label" : "button");
           let input = block;
           if (item.options || item.range) {
@@ -276,8 +276,8 @@
       }
     }
     let settingsRequest = 0;
-    async function syncSettings(updates, area) {
-      if (area !== "sync" || signal.aborted) return;
+    async function syncSettings() {
+      if (signal.aborted) return;
       const request = ++settingsRequest;
       const fresh = await chrome.runtime.sendMessage({ type: "read-settings" }).catch(() => null);
       if (!fresh || signal.aborted || request !== settingsRequest) return;
@@ -304,7 +304,7 @@
         if (minimal() && !bar.matches(":hover")) hide();
       }
     }
-    chrome.storage.onChanged.addListener(syncSettings);
+    chrome.storage.sync.onChanged.addListener(syncSettings);
 
     let hideTimer = null, hideAt = 0, hintTimer, resizeTimer, releaseTimer;
     let dragging = false, keyboardFocus = false;
@@ -609,7 +609,7 @@
       if (!minimal()) show();
     }, { signal });
     signal.addEventListener("abort", () => {
-      if (chrome.runtime?.id) chrome.storage.onChanged.removeListener(syncSettings);
+      if (chrome.runtime?.id) chrome.storage.sync.onChanged.removeListener(syncSettings);
       win.clearTimeout(volumeTimer);
       if (volumeFrame != null) win.cancelAnimationFrame(volumeFrame);
       win.clearTimeout(opacityTimer);
