@@ -53,7 +53,6 @@
       down.disabled = fineDown.disabled = disabled || rate <= 0.25;
       up.disabled = fineUp.disabled = disabled || rate >= 4;
       reset.disabled = disabled;
-      return rate;
     };
   };
 })();

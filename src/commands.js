@@ -52,10 +52,11 @@ async function listVideos(tab, mode = "picker") {
     // 从小窗内按浏览器快捷键时，真正的播放器仍在 opener 的某一帧。
     if (tab.title === "Levitate Video" || !tab.url || tab.url === "about:blank") {
       const key = tab.incognito ? "privateOwner" : "owner";
-      const tabId = tab.openerTabId ?? (await chrome.storage.session.get(key))[key];
+      const saved = tab.openerTabId == null ? (await chrome.storage.session.get(key))[key] : null;
+      const tabId = tab.openerTabId ?? saved?.tabId;
       if (Number.isInteger(tabId) && tabId !== tab.id) {
         const owner = await inspectTab(tabId, "owner").catch(() => []);
-        const active = owner.find(v => v.focused);
+        const active = owner.find(v => v.focused && (!saved || saved.documentId === v.documentId));
         if (active) return { videos: [active] };
       }
     }
@@ -70,11 +71,12 @@ async function listVideos(tab, mode = "picker") {
 }
 
 // 重新核对扩展窗口的文档和会话，避免对已经被浏览器复用的窗口 ID 执行操作。
-async function findFloat(tab, id, doc) {
+async function findFloat(tab, { id = null, doc = null, lookup = null } = {}) {
   const incognito = !!tab.incognito;
   const key = incognito ? "privateFloat" : "lastFloat";
+  const ownerKey = incognito ? "privateOwner" : "owner";
   const [contexts, stored] = await Promise.all([
-    chrome.runtime.getContexts({ incognito }), chrome.storage.session.get(key),
+    chrome.runtime.getContexts({ incognito }), id ? {} : chrome.storage.session.get([key, ownerKey]),
   ]);
   const last = stored[key];
   const floats = [];
@@ -85,27 +87,39 @@ async function findFloat(tab, id, doc) {
     if (id && (p.get("id") !== id || (doc && (p.get("doc") !== doc || tab.id !== owner)))) continue;
     floats.push({ windowId: context.windowId, owner, tab: context.tabId, id: p.get("id") });
   }
+  if (id) return floats[0];
+  // 兼容窗不在扩展窗口列表里。优先当前标签的会话，工具栏复用已发起的查询。
+  const current = (await (lookup || listVideos(tab, "owner"))).videos?.[0];
+  if (current?.active) return current.sessionId ? floats.find(f => f.id === current.sessionId) : current;
   const local = floats.find(f => f.owner === tab.id || f.tab === tab.id);
-  if (id || local) return local || floats[0];
-  if (last?.documentId) {
-    const owners = await inspectTab(last.tabId, "owner").catch(() => []);
-    const legacy = owners.find(v => v.documentId === last.documentId && !v.sessionId);
+  if (local) return local;
+  const recent = floats.find(f => f.id === last?.id);
+  if (recent) return recent;
+  // 最后使用的普通窗关掉后，仍可找回此前的兼容窗。导航后旧文档不再匹配。
+  const owner = last?.documentId ? last : stored[ownerKey];
+  if (owner?.documentId && owner.tabId !== tab.id) {
+    const owners = await inspectTab(owner.tabId, "owner").catch(() => []);
+    const legacy = owners.find(v => v.documentId === owner.documentId && !v.sessionId);
     if (legacy) return legacy;
   }
-  return floats.find(f => f.id === last?.id) || floats[0];
+  return floats[0];
 }
 
 async function focusFloat(tab, id, doc) {
   try {
-    const target = await findFloat(tab, id, doc);
+    const target = await findFloat(tab, { id, doc });
     if (!target) return { error: "inactive" };
     if (target.windowId !== undefined) {
       // 置顶时普通浮窗停在后台。优先找回它所属的画中画，避免同时弹出两个窗口。
       const pinned = await chrome.runtime.sendMessage({ type: "focus-pinned", id: target.id }).catch(() => false);
-      if (pinned) return { focused: true };
-      const current = await chrome.windows.get(target.windowId);
-      const change = current.state === "minimized" ? { state: "normal", focused: true } : { focused: true };
-      await chrome.windows.update(current.id, change);
+      if (!pinned) {
+        const current = await chrome.windows.get(target.windowId);
+        const change = current.state === "minimized" ? { state: "normal", focused: true } : { focused: true };
+        await chrome.windows.update(current.id, change);
+      }
+      // 已经聚焦的窗口不一定再次收到 focus 事件。
+      const key = tab.incognito ? "privateFloat" : "lastFloat";
+      await chrome.storage.session.set({ [key]: { id: target.id } }).catch(() => {});
       return { focused: true };
     }
     return runCommand(tab, "focus-float", target);
@@ -131,17 +145,25 @@ async function getPlayerStyle() {
   return playerStyle;
 }
 
-async function runCommand(tab, command, selected) {
+async function runCommand(tab, command, selected, queue) {
   try {
     if (command === "focus-float" && !selected) return focusFloat(tab);
     if (!selected) {
       const list = await listVideos(tab, command.startsWith("speed-") ? "speed" : "window");
       if (list.error) return list;
       selected = list.videos[0];
+    } else if (!selected.active) {
+      // 旧面板还停在主文档时，快捷键可能已打开子文档的播放器，反之亦然。
+      const owners = await inspectTab(selected.tabId, "owner");
+      if (owners.length) return { error: "changed" };
     }
     const { tabId, documentId, id } = selected;
+    if (queue) {
+      if (queue.documentId && queue.documentId !== documentId) return { error: "changed" };
+      queue.documentId = documentId;
+    }
     const target = { tabId, documentIds: [documentId] };
-    let options = null;
+    const options = { generation: selected.generation };
     if ((command === "toggle-pip" && !selected.active) || command === "compatibility") {
       const compatibility = command === "compatibility";
       const files = compatibility
@@ -153,9 +175,9 @@ async function runCommand(tab, command, selected) {
           ? null : chrome.scripting.executeScript({ target, files }),
       ]);
       settings.privateWindow = !!tab.incognito;
-      options = { settings, css, compatibility, sessionId: selected.sessionId || null };
+      Object.assign(options, { settings, css, compatibility, sessionId: selected.sessionId || null });
     } else if (command.startsWith("speed-") && !selected.active) {
-      options = { openKey: await windowShortcut() };
+      options.openKey = await windowShortcut();
     }
     const [reply] = await chrome.scripting.executeScript({
       target,

@@ -87,6 +87,23 @@ async function check() {
   request(5, true);
   await settle();
   assert.equal(sent.pop().type, "bitmap");
+  // 跨窗暂停截图必须独立于解码器，尺寸仍按实际可见范围限制。
+  let copied;
+  const still = {};
+  context.OffscreenCanvas = class {
+    constructor(w, h) { assert.deepEqual([w, h], [480, 270]); }
+    getContext(type, options) {
+      assert.equal(type, "2d");
+      assert.equal(options.willReadFrequently, true);
+      return { drawImage(source, ...rect) { copied = [source === video, ...rect]; } };
+    }
+    transferToImageBitmap() { return still; }
+  };
+  document.hidden = video.paused = true;
+  await request(5, true);
+  assert.deepEqual(copied, [true, 0, 0, 480, 270]);
+  assert.equal(sent.pop().bitmap, still);
+  document.hidden = video.paused = false;
   video.readyState = 4;
   video.mediaKeys = {};
   request(6, true);
@@ -116,6 +133,7 @@ async function check() {
       return type === "2d" ? { drawImage() {} } : null;
     },
     toBlob(done) { done({}); },
+    toDataURL() { return "data:image/jpeg;base64,AA=="; },
   });
   const fallback = new AbortController();
   const jpeg = context.createLevitateFrames(video, type => images.push(type), fallback.signal);
@@ -126,8 +144,45 @@ async function check() {
   assert.deepEqual(contexts, ["bitmaprenderer", "2d"]);
   assert.equal(closed, 3);
   assert.equal(canvas.width, 1280);
+  // 中继慢于首帧时，迟到的位图通道应接手并立即释放备用画布。
+  await jpeg({ seq: 3, force: true, width: 640, height: 360 }, { postMessage: m => images.push(m.type) });
+  assert.equal(images.at(-1), "bitmap");
+  assert.equal(canvas.width, 0);
+  document.hidden = video.paused = true;
+  const stillJpeg = context.createLevitateFrames(video, (type, data) => images.push(data?.data), fallback.signal);
+  const hidden = { seq: 3, force: true, binary: true, width: 640, height: 360 };
+  context.Uint8Array = {};
+  await stillJpeg(hidden, null);
+  assert.equal(images.at(-1), "data:image/jpeg;base64,AA==");
+  context.Blob = Blob;
+  context.Uint8Array.fromBase64 = data => Buffer.from(data, "base64");
+  await stillJpeg({ ...hidden, seq: 4 }, null);
+  assert.equal(images.at(-1).type, "image/jpeg");
+  assert.deepEqual([...new Uint8Array(await images.at(-1).arrayBuffer())], [0]);
+  await stillJpeg({ ...hidden, seq: 5, binary: false }, null);
+  assert.equal(images.at(-1), "data:image/jpeg;base64,AA==");
+  document.hidden = video.paused = false;
   fallback.abort();
   assert.equal(canvas.width, 0);
+
+  // JPEG 回调晚于位图通道交接，或旧请求比新请求晚到，都不应误报受限。
+  const delayed = new AbortController();
+  let deliver;
+  const relay = context.createLevitateFrames(video, (type, data) => images.push([type, data.seq]), delayed.signal);
+  const packet = { seq: 1, force: true, binary: true, width: 640, height: 360 };
+  images.length = 0;
+  await relay(packet, null);
+  canvas.toBlob = done => { deliver = done; };
+  await relay({ ...packet, seq: 2 }, null);
+  deliver(null);
+  assert.deepEqual(images.at(-1), ["image-error", 2]);
+  await relay({ ...packet, seq: 3 }, null);
+  await relay({ ...packet, seq: 4 }, { postMessage: m => images.push([m.type, m.seq]) });
+  deliver(null);
+  await relay(packet, null);
+  assert.deepEqual(images, [["image", 1], ["image-error", 2], ["bitmap", 4]]);
+  assert.equal(canvas.width, 0);
+  delayed.abort();
 
   // 位图创建失败后，同一视频复用 2D 通道。关窗后晚到的 JPEG 不能再发出去。
   const failed = new AbortController();
@@ -146,6 +201,15 @@ async function check() {
   assert.deepEqual(contexts, ["2d"]);
   assert.equal(attempts, 1);
   assert.equal(canvas.width, 0);
+  // 先走 2D 备用画面再收到中继时，位图仍不可用也要能退回原通道。
+  const late = new AbortController();
+  images.length = 0;
+  const slow = context.createLevitateFrames(video, type => images.push(type), late.signal);
+  await slow(paused, null);
+  await slow({ ...paused, seq: 2 }, pipe);
+  await slow({ ...paused, seq: 3 }, null);
+  late.abort();
+  assert.deepEqual(images, ["image", "use-images", "image"]);
   console.log("PASS 取帧节奏、后台切换、超时恢复、受限视频、JPEG 降级及换集回收");
 }
 check().catch(error => { console.error(error); process.exitCode = 1; });

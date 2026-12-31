@@ -14,7 +14,7 @@
     close: "M6 6 L18 18 M18 6 L6 18",
   };
 
-  const { dimensions, clock, seekBounds } = globalThis.levitateVideoTools;
+  const { dimensions, clock, seekBounds, pastLiveEdge } = globalThis.levitateVideoTools;
 
   function controls(win, video, settings, hooks, signal, close) {
     const doc = win.document;
@@ -65,27 +65,46 @@
     displayCaption("");
     const loading = add(root, "div", "loading");
     loading.setAttribute("role", "status");
+    let bufferTimer, hasPicture = false;
+    function clearLoading() {
+      win.clearTimeout(bufferTimer);
+      bufferTimer = null;
+      loading.hidden = true;
+    }
     function updateLoading() {
-      loading.toggleAttribute("hidden", video.readyState >= 2);
-      if (!loading.hidden) {
+      if (video.readyState >= 2) hasPicture = true;
+      if (!hasPicture) {
         const text = video.paused ? "点击画面开始播放" : "视频加载中…";
         if (loading.textContent !== text) loading.textContent = text;
-      }
+        loading.hidden = false;
+      } else if (!video.paused && !video.ended && (video.readyState < 3 || pastLiveEdge(video, video.range))) {
+        // 短暂跳转时保留最后一帧，避免提示一闪而过。
+        if (bufferTimer == null) {
+          loading.hidden = true;
+          bufferTimer = win.setTimeout(() => {
+            loading.textContent = "正在缓冲…";
+            loading.hidden = false;
+          }, 500);
+        }
+      } else if (!loading.hidden || bufferTimer != null) clearLoading();
     }
     const notice = add(root, "div", "notice");
     notice.setAttribute("role", "status");
     notice.hidden = true;
     const bar = add(root, "div", "bar");
     const play = button(bar, "play", "播放", togglePlay);
-    const seek = add(bar, "input", "seek");
+    const timeline = add(bar, "div", "timeline");
+    const seek = add(timeline, "input", "seek");
     seek.type = "range";
     seek.min = "0";
     seek.max = "10000";
     seek.setAttribute("aria-label", "播放进度");
-    const time = add(bar, "span", "time");
+    const time = add(timeline, "span", "time");
     const elapsed = add(time, "span");
     const total = add(time, "span");
     total.className = "total";
+    const goLive = button(time, "goLive", "回到直播 (End)", () => send("go-live"));
+    goLive.hidden = true;
     const volumeWrap = add(bar, "div", "volumeWrap");
     const mute = button(volumeWrap, "mute", "静音", toggleMute);
     const volumePanel = add(volumeWrap, "div", "volumePanel");
@@ -106,7 +125,7 @@
     const rate = button(bar, "rate", "播放速度（单箭头 0.01×，双箭头或 ↑ ↓ 0.1×，0 复位）", () => menu(speeds));
     const site = button(bar, "site", "原站控制 (S)", () => menu(siteMenu));
     icon(site, "site", site.title);
-    const size = button(bar, "size", "尺寸与控制栏背景", () => menu(sizes));
+    const size = button(bar, "size", "窗口尺寸、全屏与控制栏背景", () => menu(sizes));
     icon(size, "size", size.title);
     const pin = button(bar, "pin", hooks.pinned ? "取消置顶 (P)" : "置顶 (P)", hooks.togglePin);
     pin.setAttribute("aria-pressed", String(hooks.pinned));
@@ -127,7 +146,7 @@
       trigger.setAttribute("aria-expanded", "false");
     }
     // 未打开菜单时只需要底栏，避免为每次观看创建整套预设、图标和滑块。
-    let presets, updateStepper, opacity, opacityValue;
+    let presets, updateStepper, opacity, opacityValue, full;
     bar.style.setProperty("--opacity", String(settings.barOpacity));
     function populatePresets() {
       const buttons = settings.speedPresets.map(r => {
@@ -153,6 +172,11 @@
       for (const w of WIDTHS) {
         button(sizes, "", "宽度 " + w + " 像素", () => resize(w), w + " px");
       }
+      full = button(sizes, "full", "全屏 (F)", () => {
+        menu();
+        fullscreen();
+      });
+      full.disabled = hooks.pinned;
       const appearance = add(sizes, "div", "appearance");
       const opacityLabel = add(appearance, "label", "", "控制栏背景不透明度");
       opacityValue = add(appearance, "output", "opacityValue");
@@ -174,10 +198,20 @@
         opacityTimer = win.setTimeout(saveOpacity, 200);
       }, { signal });
     }
-    let siteList, siteSession, siteStatus, siteRows = [];
+    let siteList, siteSession, siteStatus, siteTitle, siteFilter, siteRows = [], siteActionUntil = 0;
     function buildSiteMenu() {
       const head = add(siteMenu, "div", "siteHead");
-      add(head, "strong", "", "原站控制");
+      siteTitle = add(head, "strong", "", "原站控制");
+      siteFilter = add(head, "input", "siteFilter");
+      siteFilter.type = "search";
+      siteFilter.placeholder = "筛选原站按钮";
+      siteFilter.setAttribute("aria-label", "筛选原站按钮");
+      siteFilter.hidden = true;
+      siteFilter.addEventListener("input", () => {
+        siteActionUntil = 0;
+        filterSite();
+        siteList.scrollTop = 0;
+      }, { signal });
       button(head, "refreshSite", "重新读取原站按钮", () => send("site", "open"), "刷新");
       button(head, "backToPage", "关闭浮窗并返回原视频页面", e => {
         if (e.isTrusted) send("return-to-page");
@@ -189,6 +223,7 @@
         const input = event.target.closest("[data-item]");
         if (!event.isTrusted || !input || siteMenu.hidden ||
             (event.type === "click") !== (input.tagName === "BUTTON")) return;
+        if (input.tagName === "BUTTON") siteActionUntil = performance.now() + 1800;
         const option = input.selectedOptions?.[0];
         const value = option ? input.selectedIndex : input.valueAsNumber;
         send("site", { session: siteSession, id: input.dataset.item, label: input.title, value,
@@ -197,14 +232,43 @@
       siteList.addEventListener("click", activate, { signal });
       siteList.addEventListener("change", activate, { signal });
     }
+    function filterSite() {
+      const query = siteFilter.value.trim().toLowerCase();
+      let visible = 0;
+      for (const { block } of siteRows) {
+        const hidden = !!query && !block.textContent.toLowerCase().includes(query);
+        if (hidden !== block.hidden) block.hidden = hidden;
+        if (!hidden) visible++;
+      }
+      const empty = query && !visible;
+      siteStatus.textContent = empty ? "没有匹配的按钮" : "更多功能可回原页调整";
+      siteStatus.hidden = !empty && !siteList.classList.contains("native");
+    }
+    function moveSiteFocus(event) {
+      keyboardFocus = true;
+      event.preventDefault();
+      const step = event.code === "ArrowDown" ? 1 : -1;
+      let i = siteRows.findIndex(row => row.input === event.target);
+      if (i < 0 && step < 0) i = siteRows.length;
+      for (i += step; siteRows[i]; i += step) {
+        const { block, input } = siteRows[i];
+        if (!block.hidden && !input.disabled) return input.focus();
+      }
+      if (!siteFilter.hidden) siteFilter.focus();
+    }
     function siteControls({ session, controls }) {
       if (siteMenu.hidden) return;
       if (!session) return menu();
       siteSession = session;
-      siteStatus.hidden = controls.some(item => !item.native);
-      siteStatus.textContent = siteStatus.hidden ? "" : "更多功能可回原页调整";
+      siteList.classList.toggle("native", !controls.some(item => !item.native));
+      // 同层重绘可能替换全部节点，进入子菜单也可能复用“返回”。以用户操作后出现的新选项判断。
+      let entered = false;
+      if (controls[0]?.inMenu && performance.now() < siteActionUntil) {
+        const labels = new Set(siteRows.map(row => row.input.title));
+        entered = controls.some(item => item.inMenu && !labels.has(item.label));
+      }
       const previous = new Map(siteRows.map(row => [row.id, row]));
-      const focus = doc.activeElement?.dataset.item;
+      const focus = previous.get(doc.activeElement?.dataset.item);
       const scroll = siteList.scrollTop;
       // 状态变化时保留原来的输入节点，避免下拉选择、拖动和键盘焦点被定时刷新打断。
       siteRows = controls.map((item, index) => {
@@ -250,11 +314,27 @@
         return row;
       });
       while (siteList.childElementCount > siteRows.length) siteList.lastElementChild.remove();
-      const hadChoices = siteList.dataset.choices === "true";
-      siteList.dataset.choices = String(!!controls[0]?.inMenu);
-      siteList.scrollTop = !hadChoices && controls[0]?.inMenu ? 0 : scroll;
+      if (entered) {
+        siteActionUntil = 0;
+        siteFilter.value = "";
+      }
+      // 原站刷新后列表可能缩短。输入框正有焦点时保留它，避免方向键落到播放器上。
+      siteFilter.hidden = siteRows.length < 12 && !siteFilter.value && doc.activeElement !== siteFilter;
+      siteTitle.hidden = !siteFilter.hidden;
+      filterSite();
+      siteList.scrollTop = entered ? 0 : scroll;
+      if (!previous.size && !siteFilter.hidden && keyboardFocus && doc.activeElement?.id === "refreshSite") {
+        siteFilter.focus({ preventScroll: true });
+      }
       if (focus && !siteList.contains(doc.activeElement)) {
-        siteRows.find(row => row.id === focus)?.input.focus({ preventScroll: true });
+        // 整份选单重建时仅恢复唯一同名项。同名歧义或进入子菜单时，回到筛选或刷新。
+        const same = row => row.input.title === focus.input.title && row.input.tagName === focus.input.tagName;
+        const matches = siteRows.filter(same);
+        let next = matches.find(row => row.id === focus.id);
+        if (!next && !entered && keyboardFocus && matches.length === 1 &&
+            !Array.from(previous.values()).some(row => row !== focus && same(row))) next = matches[0];
+        if (next && !next.input.disabled && !next.block.hidden) next.input.focus({ preventScroll: true });
+        else if (keyboardFocus) (siteFilter.hidden ? doc.getElementById("refreshSite") : siteFilter).focus({ preventScroll: true });
       }
     }
     function previewOpacity() {
@@ -307,7 +387,7 @@
     chrome.storage.sync.onChanged.addListener(syncSettings);
 
     let hideTimer = null, hideAt = 0, hintTimer, resizeTimer, releaseTimer;
-    let dragging = false, keyboardFocus = false;
+    let dragging = false, keyboardFocus = false, staleSlider;
     let failed = false;
     function flash(message, duration = 1350) {
       if (failed || signal.aborted) return;
@@ -319,13 +399,15 @@
     function fail(message) {
       if (failed || signal.aborted) return;
       cancelGesture();
+      clearLoading();
       flash(message, 0);
       failed = true;
       hintTimer = win.setTimeout(close, 2600);
     }
     function minimal() { return settings.minimalBar && !!settings.autoHideMs; }
-    function hide() {
+    function hide(force = false) {
       if (dragging || !settings.autoHideMs || menuOpen() || !volumePanel.hidden) return;
+      if (!force && bar.matches(":hover")) return;
       if (keyboardFocus && bar.contains(doc.activeElement)) return;
       preview.hidden = true;
       doc.body.classList.add("quiet");
@@ -347,21 +429,32 @@
       hideAt = performance.now() + settings.autoHideMs;
       if (hideTimer === null) hideTimer = win.setTimeout(hideWhenIdle, settings.autoHideMs);
     }
+    bar.addEventListener("pointerleave", () => {
+      if (!doc.body.classList.contains("quiet")) show();
+    }, { signal });
     function menu(which) {
       const opening = which?.hidden;
       const hadSite = !siteMenu.hidden;
+      const activeMenu = menus.find(([box]) => !box.hidden);
       for (const [box, trigger] of menus) {
         box.hidden = !(opening && which === box);
         trigger.setAttribute("aria-expanded", String(!box.hidden));
       }
       if (!siteMenu.hidden) {
         if (!siteList) buildSiteMenu();
+        else siteTitle.after(siteFilter);
         siteStatus.hidden = false;
         siteStatus.textContent = "正在读取播放器…";
         send("site", "open");
       } else if (hadSite) {
         siteList.replaceChildren();
+        // 仅清空值仍会保留每次筛选的撤销记录。关菜单时暂时移出，重开复用同一输入框。
+        siteFilter.remove();
+        siteFilter.value = "";
+        siteFilter.hidden = true;
+        siteTitle.hidden = false;
         siteRows = [];
+        siteActionUntil = 0;
         siteSession = null;
         send("site", "close");
       }
@@ -369,9 +462,20 @@
         if (!updateStepper) buildSpeeds();
         updateSpeed();
       }
-      if (!sizes.hidden && !opacity) buildSizes();
+      if (!sizes.hidden) {
+        if (!opacity) buildSizes();
+        full.textContent = hooks.pinned ? "取消置顶后可全屏" : doc.fullscreenElement ? "退出全屏 (F)" : "全屏 (F)";
+        full.title = full.textContent;
+        full.setAttribute("aria-label", full.title);
+      }
       hideVolume();
       preview.hidden = true;
+      if (opening && keyboardFocus) {
+        const first = which === siteMenu && !siteFilter.hidden ? siteFilter : which.querySelector("button:not(:disabled)");
+        first?.focus({ preventScroll: true });
+      } else if (!opening && activeMenu && keyboardFocus) {
+        activeMenu[1].focus({ preventScroll: true });
+      }
       show();
     }
     function togglePlay() {
@@ -407,10 +511,10 @@
         hooks.resize(w, h).catch(() => flash("请拖动窗口边缘调整大小"));
         return { resized: true };
       }
-      const extraWidth = Math.max(0, win.outerWidth - win.innerWidth);
-      const extraHeight = Math.max(0, win.outerHeight - win.innerHeight);
+      const box = levitateLayout.resizeBounds(win, w, h);
       try {
-        win.resizeTo(w + extraWidth, h + extraHeight);
+        win.resizeTo(box.width, box.height);
+        if (!hooks.pinned && (win.screenX !== box.left || win.screenY !== box.top)) win.moveTo(box.left, box.top);
         win.clearTimeout(resizeTimer);
         resizeTimer = win.setTimeout(() => {
           if (Math.abs(canvas.clientWidth - w) > 10 || Math.abs(canvas.clientHeight - h) > 10) {
@@ -432,7 +536,6 @@
     function bounds() {
       return hooks.resize ? video.range : seekBounds(video);
     }
-    function jump(target) { send("seek", target); }
     function position() {
       const range = bounds();
       return range ? range.start + (range.end - range.start) * seek.valueAsNumber / 10000 : video.currentTime;
@@ -449,13 +552,24 @@
       }
       const fill = seek.valueAsNumber / 100 + "%";
       if (seek.style.getPropertyValue("--fill") !== fill) seek.style.setProperty("--fill", fill);
-      const currentText = live ? (range && range.end - t > 3 ? "−" + clock(range.end - t) : "直播") : clock(t);
+      const behind = live && range && range.end - t > 3;
+      const canReturn = !!behind || pastLiveEdge(video, range);
+      const currentText = live ? (behind ? "−" + clock(range.end - t) : "") : clock(t);
       const totalText = live ? "" : " / " + clock(video.duration);
-      if (elapsed.textContent !== currentText || total.textContent !== totalText) {
+      if (elapsed.textContent !== currentText || total.textContent !== totalText ||
+          goLive.hidden === live || (live && goLive.disabled === canReturn)) {
         elapsed.textContent = currentText;
         total.textContent = totalText;
         time.classList.toggle("live", live);
-        seek.setAttribute("aria-valuetext", currentText + totalText);
+        goLive.hidden = !live;
+        if (live) {
+          goLive.disabled = !canReturn;
+          goLive.textContent = canReturn ? "回直播" : "直播";
+          goLive.title = canReturn ? "回到直播 (End)" : "正在直播";
+          goLive.setAttribute("aria-label", goLive.title);
+        }
+        const liveText = behind ? "距直播 " + clock(range.end - t) : canReturn ? "超出直播范围" : "直播";
+        seek.setAttribute("aria-valuetext", live ? liveText : currentText + totalText);
       }
     }
     function updateButtons() {
@@ -503,6 +617,7 @@
     volumeWrap.addEventListener("focusin", showVolume, { signal });
     volumeWrap.addEventListener("focusout", laterHideVolume, { signal });
     volume.addEventListener("input", () => {
+      if (staleSlider === volume) return;
       updateVolumeText();
       if (volumeFrame == null) volumeFrame = win.requestAnimationFrame(() => {
         volumeFrame = null;
@@ -510,6 +625,7 @@
       });
     }, { signal });
     volume.addEventListener("change", () => {
+      if (staleSlider === volume) return updateButtons();
       if (volumeFrame != null) {
         win.cancelAnimationFrame(volumeFrame);
         volumeFrame = null;
@@ -540,8 +656,15 @@
       dragging = true;
       show();
     }, { signal });
-    seek.addEventListener("input", () => { dragging = true; updateProgress(); }, { signal });
-    seek.addEventListener("change", () => { jump(position()); endDrag(); }, { signal });
+    seek.addEventListener("input", () => {
+      if (staleSlider === seek) return;
+      dragging = true;
+      updateProgress();
+    }, { signal });
+    seek.addEventListener("change", () => {
+      if (staleSlider !== seek) send("seek", position());
+      endDrag();
+    }, { signal });
     seek.addEventListener("pointercancel", endDrag, { signal });
     // 拖到滑块外松手或原地点击，不一定产生 change。让原生 change 先读取最终值。
     win.addEventListener("pointerup", () => {
@@ -551,7 +674,7 @@
       keyboardFocus = false;
       if (dragging) endDrag();
       if (menuOpen() || !volumePanel.hidden) menu();
-      if (minimal()) hide();
+      if (minimal()) hide(true);
     }, { signal });
 
     const cancelGesture = bindLevitateGestures(win, canvas, rate, {
@@ -565,11 +688,15 @@
     }, signal);
     doc.addEventListener("pointerdown", event => {
       keyboardFocus = false;
-      if (event.target === canvas || volumeWrap.contains(event.target) ||
+      staleSlider = null;
+      if (event.target === canvas) return;
+      cancelGesture();
+      if (volumeWrap.contains(event.target) ||
           menus.some(([box, trigger]) => box.contains(event.target) || trigger.contains(event.target))) return;
       if (menuOpen()) menu();
     }, { signal });
     doc.addEventListener("pointermove", event => {
+      if (event.movementX || event.movementY) keyboardFocus = false;
       if (!minimal() || event.clientY >= win.innerHeight - Math.min(58, win.innerHeight * .35) ||
           dragging || bar.contains(event.target)) show();
     }, { signal });
@@ -578,27 +705,51 @@
       if (minimal() && !dragging && !volume.matches(":active") && !opacity?.matches(":active")) {
         hideVolume();
         if (!keyboardFocus) menu();
-        hide();
+        hide(true);
       }
     }, { signal });
     doc.addEventListener("focusin", show, { signal });
     doc.addEventListener("keydown", e => {
       if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
       if (e.code === "Tab") { keyboardFocus = true; show(); return; }
-      if (siteMenu.contains(e.target) && e.target.matches("select,input") &&
-          !["Escape", "KeyS", "KeyP"].includes(e.code)) return;
-      if ((e.target === opacity || e.target === volume) && e.code.startsWith("Arrow")) return;
+      if (e.target === staleSlider && !staleSlider.matches(":active")) staleSlider = null;
+      if (siteMenu.contains(e.target) && e.code !== "Escape") {
+        if (!e.shiftKey && (e.code === "ArrowDown" || e.code === "ArrowUp") &&
+            (e.target === siteFilter || e.target.tagName === "BUTTON")) {
+          return moveSiteFocus(e);
+        }
+        if (e.target.matches("select,input")) return;
+      }
+      if ((e.target === opacity || e.target === volume) &&
+          (e.code.startsWith("Arrow") || e.code === "End" || e.code === "Home")) return;
       if (e.code === "Space" && keyboardFocus && e.target.tagName === "BUTTON") return;
+      // 明确的播放操作优先，之前等双击或长按的定时器不能再覆盖这次选择。
+      if (e.code === "Space" || e.code === "KeyR" || e.code === "End" || e.key === "0" ||
+          e.code.startsWith("Arrow")) cancelGesture();
       if (e.code === "Escape") {
-        if (menuOpen() || !volumePanel.hidden) menu();
-        else if (doc.fullscreenElement) fullscreen();
+        if (e.repeat) return e.preventDefault();
+        if (!siteMenu.hidden && siteFilter.value) {
+          siteFilter.value = "";
+          filterSite();
+          siteFilter.focus();
+        } else if (menuOpen() || !volumePanel.hidden) {
+          keyboardFocus = true;
+          if (!volumePanel.hidden) mute.focus({ preventScroll: true });
+          menu();
+        } else if (doc.fullscreenElement) fullscreen();
         else close();
       } else if (e.code === "Space") { if (!e.repeat) togglePlay(); }
       else if (e.code === "ArrowLeft") send("skip", -10);
       else if (e.code === "ArrowRight") send("skip", 10);
       else if (e.code === "ArrowUp") speed(e.shiftKey ? "speed-fine-up" : "speed-up");
       else if (e.code === "ArrowDown") speed(e.shiftKey ? "speed-fine-down" : "speed-down");
-      else if (e.code === "KeyS") { if (!e.repeat) menu(siteMenu); }
+      else if (e.code === "End" && video.duration === Infinity) { if (!e.repeat) send("go-live"); }
+      else if (e.code === "KeyS") {
+        if (!e.repeat) {
+          keyboardFocus = true;
+          menu(siteMenu);
+        }
+      }
       else if (e.code === "KeyP") { if (!e.repeat) hooks.togglePin(e); }
       else if (e.code === "KeyR") { if (!e.repeat) send("replay"); }
       else if (e.code === "KeyF") { if (!e.repeat) fullscreen(); }
@@ -611,6 +762,7 @@
     signal.addEventListener("abort", () => {
       if (chrome.runtime?.id) chrome.storage.sync.onChanged.removeListener(syncSettings);
       win.clearTimeout(volumeTimer);
+      win.clearTimeout(bufferTimer);
       if (volumeFrame != null) win.cancelAnimationFrame(volumeFrame);
       win.clearTimeout(opacityTimer);
       saveOpacity();
@@ -624,6 +776,7 @@
     }, { once: true });
 
     function update(rateChanged) {
+      if (failed) return;
       updateLoading();
       if (doc.body.classList.contains("quiet") || doc.hidden) return;
       updateProgress();
@@ -633,6 +786,11 @@
     function sourceChanged(next) {
       if (!siteMenu.hidden) menu();
       cancelGesture(false);
+      clearLoading();
+      hasPicture = false;
+      // 旧视频上按下的滑块可能在换集后才松手，不能把旧进度或音量发给下一集。
+      if (dragging) staleSlider = seek;
+      else if (volume.matches(":active")) staleSlider = volume;
       if (volumeFrame != null) win.cancelAnimationFrame(volumeFrame);
       volumeFrame = null;
       dragging = false;

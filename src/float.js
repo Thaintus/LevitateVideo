@@ -8,7 +8,7 @@
   const exit = document.getElementById("exit");
   const controller = new AbortController();
   const { signal } = controller;
-  const { MAX_FRAME_INTERVAL } = globalThis.levitateVideoTools;
+  const { MAX_FRAME_INTERVAL, pastLiveEdge } = globalThis.levitateVideoTools;
   let link, frames, view, ctx, pending = null, images = false, binary = false;
   let checking = false, force = true, lastRequest = -Infinity, timeout, alarm, firstFrame = false;
   let revision = 0, seq = 0, interval = 15;
@@ -42,9 +42,15 @@
   }
   function send(type, value) {
     if (signal.aborted) return;
-    try { link.postMessage({ type, value }); } catch { close(); }
+    try { link.postMessage({ type, value, revision }); } catch { close(); }
   }
 
+  async function wake() {
+    // 休眠的文档无法处理命令。仅在用户点击时激活本次连接对应的标签。
+    const tab = await chrome.tabs.update(tabId, { active: true });
+    await chrome.windows.update(tab.windowId, { focused: true });
+    return true;
+  }
   exit.addEventListener("click", close);
   compat.addEventListener("click", async () => {
     compat.disabled = true;
@@ -76,10 +82,7 @@
   async function resize(width, height) {
     const current = await chrome.windows.getCurrent();
     if (signal.aborted || current.state !== "normal") return;
-    await chrome.windows.update(current.id, {
-      width: Math.round(width + Math.max(0, outerWidth - innerWidth)),
-      height: Math.round(height + Math.max(0, outerHeight - innerHeight)),
-    });
+    await chrome.windows.update(current.id, levitateLayout.resizeBounds(window, width, height));
   }
 
   async function park(minimized) {
@@ -103,6 +106,10 @@
     schedule(true);
   }
   // 连续播放时只移动传输截止时间，复用同一个超时计时器。
+  function expectFrame() {
+    deadline = performance.now() + 3500;
+    if (watchdog == null) watchdog = setTimeout(checkFrame, 3500);
+  }
   function checkFrame() {
     watchdog = null;
     if (!pending || surface.document.hidden || signal.aborted) return;
@@ -112,9 +119,10 @@
     else problem("没有收到视频画面，请检查原网页是否还在播放。", true);
   }
   function canDraw() {
-    if (signal.aborted || surface.document.hidden || pending) return false;
+    if (signal.aborted || surface.document.hidden || pending || view?.sleeping || view?.ui.failed) return false;
     // HAVE_CURRENT_DATA 只能显示当前帧。缓冲期间等 canplay / playing 唤醒，暂停跳转仍可刷新一次。
-    return force ? video.readyState >= 2 : video.readyState >= 3 && !video.paused && !video.ended;
+    return force ? video.readyState >= 2 :
+      video.readyState >= 3 && !video.paused && !video.ended && !pastLiveEdge(video, video.range);
   }
   function schedule(redraw = false) {
     if (redraw) {
@@ -123,8 +131,13 @@
       alarm = null;
     }
     if (!view || checking || alarm != null || (!frames && !images) || !canDraw()) return;
+    // 暂停跳转时 seeked、canplay 会接连到达。等一帧再取一次，避免读到尚未提交的黑帧。
+    if (force && (video.paused || video.ended)) {
+      alarm = surface.setTimeout(requestFrame, 16);
+      return;
+    }
     // 可见视频由源端等新帧。后台和 JPEG 只等剩余的帧间隔，避免依赖可能暂停的窗口动画。
-    const delay = lastRequest + (images ? 55 : interval) - performance.now();
+    const delay = lastRequest + interval - performance.now();
     if (force || delay <= 0) return requestFrame();
     alarm = surface.setTimeout(requestFrame, Math.ceil(delay));
   }
@@ -149,15 +162,13 @@
       }, close);
       return;
     }
-    const step = images ? 55 : interval;
     request.force = force;
     request.seq = ++seq;
     // 补偿定时器的取整偏差，不追赶长时间停顿期间欠下的帧。
-    lastRequest = force || images || !step ? now : Math.max(lastRequest + step, now - step * .5);
+    lastRequest = force || images || !interval ? now : Math.max(lastRequest + interval, now - interval * .5);
     force = false;
     pending = images ? "image" : "bitmap";
-    deadline = performance.now() + 3500;
-    if (watchdog == null) watchdog = setTimeout(checkFrame, 3500);
+    expectFrame();
     try {
       if (images) link.postMessage({ ...request, binary });
       else frames.postMessage(request);
@@ -171,6 +182,7 @@
     frames?.close();
     frames = null;
     images = true;
+    interval = 55;
     clearTimeout(timeout);
     pending = null;
     schedule(true);
@@ -180,20 +192,26 @@
       message.bitmap?.close();
       return;
     }
-    if (route === "bitmap") interval = bounded(message.interval, 0, MAX_FRAME_INTERVAL, 15);
-    else if (message.type === "image" && !surface.document.hidden) return decode(message);
+    if (message.type === "image-error") return imageFailed();
+    interval = bounded(message.interval, images ? 55 : 0, MAX_FRAME_INTERVAL, images ? 55 : 15);
+    if (message.type === "image" && !surface.document.hidden) return decode(message);
     present(message.bitmap);
+  }
+  function imageFailed() {
+    // 首张备用画面失败时，仍给位图通道留出本次请求剩余的等待时间。
+    if (!firstFrame) pending = "relay";
+    else problem("无法显示这段视频，请尝试兼容窗口。", true);
   }
   // 仅 JPEG 通道需要异步解码，普通位图接收无需每帧创建 Promise。
   async function decode(message) {
     try {
-      const blob = binary ? message.data : await (await fetch(message.data)).blob();
+      const blob = message.data instanceof Blob ? message.data : await (await fetch(message.data)).blob();
       if (signal.aborted || message.seq !== seq) return;
       const image = await createImageBitmap(blob);
       if (signal.aborted || message.seq !== seq) return image.close();
       present(image);
     } catch {
-      if (!signal.aborted && message.seq === seq) problem("无法显示这段视频，请尝试兼容窗口。", true);
+      if (!signal.aborted && message.seq === seq) imageFailed();
     }
   }
   function present(image) {
@@ -214,7 +232,7 @@
         send("displayed", revision);
       }
     } catch {
-      if (images) problem("无法显示这段视频，请尝试兼容窗口。", true);
+      if (images) imageFailed();
       else useImages();
     } finally {
       image?.close();
@@ -225,11 +243,18 @@
   function acceptPort(event) {
     const port = event.ports[0];
     if (!port || event.data?.type !== "frames" || event.data.id !== id ||
-        event.origin !== location.origin || images || frames || signal.aborted) {
+        event.origin !== location.origin || frames || signal.aborted) {
       port?.close();
       return;
     }
+    // 只交接一次。位图通道就绪时作废仍在编码或解码的备用画面。
+    navigator.serviceWorker.removeEventListener("message", acceptPort);
     frames = port;
+    if (images) {
+      images = false;
+      seq++;
+      pending = null;
+    }
     frames.onmessage = e => receiveFrame(e.data, "bitmap");
     frames.onmessageerror = useImages;
     frames.postMessage({ type: "ready" });
@@ -240,11 +265,11 @@
   function init(message) {
     if (view || signal.aborted) return;
     clearTimeout(timeout);
-    revision = message.revision;
+    request.revision = revision = message.revision;
     binary = message.probe instanceof Blob;
     sync(message.video);
     view = createLevitateView(window, () => video, message.settings, {
-      send, resize, park, focus: rememberFocus, changed: bindView,
+      send, resize, park, wake, focus: rememberFocus, changed: bindView, poll: () => send("poll"),
     }, signal, close);
     ctx = view.canvas.getContext("bitmaprenderer", { alpha: false }) ||
       view.canvas.getContext("2d", { alpha: false });
@@ -257,7 +282,8 @@
       if (!signal.aborted) return levitateLayout.watch(window, message.width, message.height, message.settings, signal);
     }).catch(() => {});
     rememberFocus();
-    if (!frames && !images) timeout = setTimeout(useImages, 1800);
+    // 网站阻止中继时先显示备用画面，启动较慢的中继仍可在就绪后接手。
+    if (!frames && !images) timeout = setTimeout(useImages, 300);
     bindView();
   }
 
@@ -268,13 +294,23 @@
     }
     if (signal.aborted || !view) return;
     switch (message.type) {
+      case "freeze":
+        seq++;
+        pending = null;
+        view.suspend();
+        break;
+      case "resume":
+        sync(message.video);
+        view.resume();
+        schedule(true);
+        break;
       case "source":
         // 换集后旧节点的异步解码结果即使晚到，也不能覆盖新视频或遮住新网页。
-        revision = message.revision;
+        request.revision = revision = message.revision;
         seq++;
         firstFrame = false;
         pending = null;
-        interval = 15;
+        interval = images ? 55 : 15;
         view.ui.sourceChanged();
         sync(message.video);
         schedule(true);
@@ -289,12 +325,16 @@
       case "flash": view.ui.flash(message.text); break;
       case "cycle": view.ui.cycle(); break;
       case "empty":
+      case "image-error":
       case "image": receiveFrame(message, "image"); break;
       case "use-images": useImages(); break;
       case "restricted": problem("这个视频源不允许跨窗口传送画面。", true); break;
       case "protected": problem("此视频需要在原网页观看。"); break;
       case "error":
       case "detached":
+        // 已有明确的视频错误，不让在途请求的超时覆盖提示或取消关窗。
+        seq++;
+        pending = null;
         send("stop-stream");
         panel.hidden = true;
         view.ui.fail(message.type === "error" ? "视频加载失败，请回到原网页" : "原播放器已移除，请重新打开");
@@ -315,6 +355,12 @@
   }
   chrome.runtime.onMessage.addListener(focusPinned);
   signal.addEventListener("abort", () => chrome.runtime.onMessage.removeListener(focusPinned), { once: true });
+  function resumeView() {
+    if (surface.document.hidden) return;
+    // 隐藏时计时器也可能被冻结。切回可见窗口后，给在途请求完整的响应时间。
+    if (pending) expectFrame();
+    viewport();
+  }
   function bindView() {
     // 置顶和取消置顶时撤销旧窗口的等待，改由当前可见窗口请求画面。
     surface.clearTimeout(alarm);
@@ -324,15 +370,9 @@
     lastRequest = -Infinity;
     surface.addEventListener("resize", viewport, { signal: view.signal });
     surface.addEventListener("blur", () => { lastRequest = -Infinity; }, { signal: view.signal });
-    surface.document.addEventListener("visibilitychange", () => {
-      if (surface.document.hidden) return;
-      if (pending && watchdog == null) {
-        deadline = performance.now() + 3500;
-        watchdog = setTimeout(checkFrame, 3500);
-      }
-      viewport();
-    }, { signal: view.signal });
-    viewport();
+    surface.document.addEventListener("visibilitychange", resumeView, { signal: view.signal });
+    surface.document.addEventListener("resume", resumeView, { signal: view.signal });
+    resumeView();
   }
   function connectionFailed() {
     problem("原网页未连接，请刷新后重试。");

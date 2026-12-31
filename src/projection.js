@@ -76,7 +76,11 @@
     function command({ type, value, ...args }) {
       if (type === "stop-stream") return stopStreaming();
       if (signal.aborted) return;
-      if (type === "frame") return draw?.(args, null);
+      if (type === "poll") return source.poll();
+      if (type === "frame") {
+        if (args.revision === revision) draw?.(args, null);
+        return;
+      }
       if (type === "displayed") {
         if (value === revision) source.displayed();
         return;
@@ -85,7 +89,8 @@
         settings.followNext = value === true;
         return;
       }
-      source.command(type, value);
+      // 换集后，旧视频发出的拖动、调速等命令不能作用到新视频。
+      if (type === "return-to-page" || args.revision === revision) source.command(type, value);
     }
 
     function connect(port) {
@@ -114,11 +119,21 @@
         site: data => send("site", { data }),
       }, signal);
       if (signal.aborted) return;
+      // 标签休眠会暂停脚本和取帧，先通知浮窗停下超时检查。恢复时以播放器的实际状态为准。
+      document.addEventListener("freeze", () => {
+        source.cancelTemporary();
+        send("freeze");
+      }, { signal });
+      document.addEventListener("resume", () => send("resume", { video: snapshot(video) }), { signal });
+      // 仅在扩展被卸载或重载且端口未通知时兜底清理。
       monitor = setInterval(() => {
-        if (!chrome.runtime?.id) return close();
-        source.poll();
-      }, 1000);
-      try { openFrameChannel(id, (request, pipe) => draw?.(request, pipe), signal); } catch { send("use-images"); }
+        if (!chrome.runtime?.id) close();
+      }, 5000);
+      try {
+        openFrameChannel(id, (request, pipe) => {
+          if (request.revision === revision) draw?.(request, pipe);
+        }, signal);
+      } catch { send("use-images"); }
     }
 
     chrome.runtime.onConnect.addListener(connect);

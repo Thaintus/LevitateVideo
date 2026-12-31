@@ -27,6 +27,13 @@
     return Number.isFinite(end) && end > start ? { start, end } : null;
   }
 
+  // 无音轨的后台直播可能在断流后继续走时，甚至仍报告有充足数据。给音视频时间差留出余量。
+  function pastLiveEdge(video, range) {
+    if (video.duration !== Infinity) return false;
+    const end = (range === undefined ? seekBounds(video) : range)?.end;
+    return end != null && video.currentTime > end + .5;
+  }
+
   // 定时取帧最多等 200 毫秒。到达上限时，优先让视频回调唤醒稀疏画面。
   const MAX_FRAME_INTERVAL = 200;
   // 后台视频帧计数会成批更新。按一段时间内实际播放的帧数估算间隔，避免逐帧猜测。
@@ -53,5 +60,5 @@
     };
   }
 
-  globalThis.levitateVideoTools = { dimensions, clock, seekBounds, frameInterval, MAX_FRAME_INTERVAL };
+  globalThis.levitateVideoTools = { dimensions, clock, seekBounds, pastLiveEdge, frameInterval, MAX_FRAME_INTERVAL };
 })();

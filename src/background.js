@@ -16,6 +16,7 @@ chrome.runtime.onInstalled.addListener(() => {
 
 // 普通扩展弹窗，由浏览器保留系统标题栏。窗口地址和目标文档均由扩展确定。
 const sessionIdPattern = /^[a-f0-9]{32}$/;
+const opening = new Set();
 async function openFloat(message, sender) {
   if (!Number.isInteger(sender.tab?.id) || !sender.documentId || !sessionIdPattern.test(message.id)) {
     return { error: "failed" };
@@ -24,8 +25,16 @@ async function openFloat(message, sender) {
   url.search = new URLSearchParams({ tab: String(sender.tab.id), doc: sender.documentId, id: message.id }).toString();
   const width = Math.round(bounded(message.width, 220, 3840, 640));
   const height = Math.round(bounded(message.height, 120, 3840, 360));
-  const placed = await levitateLayout.restore(width, height, message.settings, sender.tab.incognito)
-    .catch(() => null);
+  // windows.create 返回时浮窗脚本可能还没加载，按来源标签查询正在导航的窗口也能识别它。
+  const prefix = chrome.runtime.getURL("float.html?tab=" + sender.tab.id + "&");
+  const [placed, existing] = await Promise.all([
+    levitateLayout.restore(width, height, message.settings, sender.tab.incognito).catch(() => null),
+    chrome.tabs.query({ windowType: "popup", url: prefix + "*" }),
+  ]);
+  if (existing.some(tab => tab.incognito === sender.tab.incognito &&
+      !(tab.pendingUrl || tab.url)?.startsWith(prefix + "doc=" + sender.documentId + "&"))) {
+    return { error: "changed" };
+  }
   const create = bounds => chrome.windows.create({
     url: url.href, type: "popup", incognito: sender.tab.incognito, ...bounds,
   });
@@ -59,14 +68,33 @@ chrome.storage.sync.onChanged.addListener(updates => {
   if (updates.rememberSpeed) speedPreference = undefined;
 });
 const changes = new Map();
-async function flushSpeeds() {
+function scheduleFlush(isRetry = false) {
   clearTimeout(writeTimer);
+  const timer = setTimeout(() => {
+    storageQueue = storageQueue.then(() => {
+      // 等待前一条命令时可能已经重新计时，旧任务不能抢先写入。
+      if (timer === writeTimer) return flushSpeeds(isRetry);
+    }).catch(() => null);
+  }, isRetry ? 1200 : 300);
+  writeTimer = timer;
+}
+async function flushSpeeds(isRetry = false) {
+  clearTimeout(writeTimer);
+  writeTimer = null;
   if (!changes.size) return;
-  const batch = [...changes];
-  changes.clear();
+  // 读写共用串行队列。写入成功才清空，失败只重试一次，期间的新选择以当前值为准。
+  try {
+    await writeSpeeds();
+    changes.clear();
+  } catch (error) {
+    if (!isRetry) scheduleFlush(true);
+    throw error;
+  }
+}
+async function writeSpeeds() {
   const { speeds, recentRates } = await chrome.storage.local.get({ speeds: {}, recentRates: [] });
-  let recent = Array.isArray(recentRates) ? recentRates.filter(validRate) : [];
-  for (const [key, rate] of batch) {
+  let recent = Array.isArray(recentRates) ? recentRates.filter(validPresetRate) : [];
+  for (const [key, rate] of changes) {
     if (rate === null) delete speeds[key];
     else {
       speeds[key] = { rate, t: Date.now() };
@@ -101,10 +129,7 @@ async function siteSpeed(message, sender) {
   if (!validRate(message.rate) || message.rate === 1) return null;
   changes.delete(key);
   changes.set(key, message.rate);
-  clearTimeout(writeTimer);
-  writeTimer = setTimeout(() => {
-    storageQueue = storageQueue.then(flushSpeeds).catch(() => null);
-  }, 300);
+  scheduleFlush();
   return message.rate;
 }
 
@@ -125,7 +150,24 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
   if (message?.type === "open-float") {
-    openFloat(message, sender).then(sendResponse, () => sendResponse({ error: "failed" }));
+    // 面板和快捷键可在两份文档中同时选中不同的视频。窗口创建期间同一标签只接收一次请求。
+    const tabId = sender.tab?.id;
+    if (opening.has(tabId)) {
+      sendResponse({ error: "changed" });
+      return false;
+    }
+    opening.add(tabId);
+    openFloat(message, sender).finally(() => opening.delete(tabId))
+      .then(sendResponse, () => sendResponse({ error: "failed" }));
+    return true;
+  }
+  if (message?.type === "can-retry" && sender.tab && sender.documentId) {
+    // 用户点击旧的拦截提示前，另一个嵌入文档可能已开窗。允许原会话仍在或已正常关闭。
+    const tabId = sender.tab.id;
+    inspectTab(tabId, "owner").then(owners => {
+      sendResponse(!opening.has(tabId) &&
+        owners.every(owner => owner.documentId === sender.documentId && owner.sessionId === message.id));
+    }, () => sendResponse(false));
     return true;
   }
   if (message?.type === "compatibility" && sender.tab &&
@@ -137,12 +179,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
   if (message?.type === "focused" && sender.tab) {
-    // 跨窗口时浏览器可能不返回 openerTabId。只记最后一个来源标签 ID，执行前再核对焦点。
+    // 浏览器可能不返回 openerTabId。记录来源文档，找回前再核对会话。
     const key = sender.tab.incognito ? "privateOwner" : "owner";
     const last = sender.tab.incognito ? "privateFloat" : "lastFloat";
-    chrome.storage.session.set({
-      [key]: sender.tab.id, [last]: { tabId: sender.tab.id, documentId: sender.documentId },
-    }).then(() => sendResponse(true), () => sendResponse(false));
+    const owner = { tabId: sender.tab.id, documentId: sender.documentId };
+    chrome.storage.session.set({ [key]: owner, [last]: owner })
+      .then(() => sendResponse(true), () => sendResponse(false));
     return true;
   }
   if (!["read-speed", "save-speed", "forget-speed"].includes(message?.type)) return false;
@@ -169,14 +211,16 @@ function reportError(tabId, error) {
 const pending = new Map();
 chrome.commands.onCommand.addListener((command, tab) => {
   if (!Number.isInteger(tab?.id) || tab.id < 0 || !Object.hasOwn(COMMAND_LABELS, command)) return;
-  const previous = pending.get(tab.id);
+  // 同一串按键只作用于最初的文档，等待期间导航或刷新不能把余下的指令送到新页。
+  const queue = pending.get(tab.id) || {};
   const execute = async () => {
-    const result = await runCommand(tab, command);
+    const result = await runCommand(tab, command, undefined, queue);
     if (result.error) reportError(tab.id, result.error);
   };
-  const task = (previous ? previous.then(execute) : execute()).finally(() => {
-    if (pending.get(tab.id) === task) pending.delete(tab.id);
+  const task = (queue.tail ? queue.tail.then(execute) : execute()).finally(() => {
+    if (queue.tail === task) pending.delete(tab.id);
   });
-  pending.set(tab.id, task);
+  queue.tail = task;
+  pending.set(tab.id, queue);
   if (command === "toggle-pip") shortcuts().catch(() => {});
 });

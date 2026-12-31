@@ -27,9 +27,13 @@ function validRate(rate) {
   return Number.isFinite(rate) && rate >= 0.25 && rate <= 4;
 }
 
+function validPresetRate(rate) {
+  return validRate(rate) && Math.round(rate * 100) / 100 === rate;
+}
+
 function validPresets(list) {
   return Array.isArray(list) && list.length > 0 && list.length <= 12 &&
-    list.every(rate => validRate(rate) && Math.round(rate * 100) / 100 === rate) &&
+    list.every(validPresetRate) &&
     new Set(list).size === list.length;
 }
 
@@ -38,7 +42,10 @@ function bounded(value, min, max, fallback) {
 }
 
 async function getSettings() {
-  const s = await chrome.storage.sync.get(DEFAULTS);
+  return normalizeSettings(await chrome.storage.sync.get(DEFAULTS));
+}
+
+function normalizeSettings(s) {
   return {
     width: [320, 480, 640, 960, 1280].includes(s.width) ? s.width : DEFAULTS.width,
     lockRatio: s.lockRatio !== false,

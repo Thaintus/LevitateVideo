@@ -20,15 +20,58 @@
     if (hooks.css) style(host, hooks.css);
     let win = host, ui, binding, back, cancelConfirm, busy = false, caption = "";
 
+    // 原网页冻结期间不能排队操作播放器。只在真正收到休眠事件时创建提示。
+    let sleep;
+    function suspend() {
+      if (sleep || signal.aborted) return;
+      ui.cancelGesture(false);
+      const doc = win.document;
+      sleep = doc.createElement("dialog");
+      sleep.id = "sleep";
+      const label = doc.createElement("p");
+      label.id = "sleepText";
+      label.textContent = "原网页已休眠";
+      sleep.setAttribute("aria-labelledby", label.id);
+      const wake = doc.createElement("button");
+      wake.id = "wake";
+      wake.textContent = "切回原页唤醒";
+      wake.addEventListener("click", async event => {
+        if (!event.isTrusted || !sleep?.open) return;
+        if (!await hooks.wake().catch(() => false)) label.textContent = "请手动切回原网页";
+      });
+      sleep.addEventListener("keydown", event => event.stopPropagation());
+      sleep.addEventListener("cancel", close);
+      sleep.append(label, wake);
+      doc.body.append(sleep);
+      sleep.showModal();
+    }
+    function resume() {
+      if (!sleep || signal.aborted) return;
+      sleep.close();
+      sleep.remove();
+      sleep = null;
+      ui.update(true);
+      if (getVideo().paused) ui.flash("原网页已恢复，点击画面继续播放", 2500);
+    }
+
     function mount(target) {
       ui?.cancelGesture();
       binding?.abort();
       binding = new AbortController();
       win = target;
       ui = createLevitateControls(win, getVideo(), settings, {
-        send: hooks.send, resize: hooks.resize, canvas, pinned: win !== host, togglePin,
+        send(type, value) {
+          // 休眠时仍需同步接续设置、停止已收起的菜单巡检，禁止积压播放指令。
+          if (!sleep || type === "follow-next" || (type === "site" && value === "close")) hooks.send(type, value);
+        },
+        resize: hooks.resize, canvas, pinned: win !== host, togglePin,
       }, binding.signal, close);
       ui.displayCaption(caption);
+      if (sleep) {
+        sleep.close();
+        win.document.body.append(sleep);
+        sleep.showModal();
+      }
       if (win !== host) {
         // 某些窗口不能自动最小化。保留一个可操作的返回入口，避免两处重复绘制。
         back = host.document.createElement("button");
@@ -43,6 +86,11 @@
         back?.remove();
         back = null;
       }
+      // 后台原页的定时器可能几十秒才触发一次。由当前小窗驱动换集、字幕和菜单检查。
+      const monitor = target.setInterval(() => {
+        if (!sleep && !ui.failed) hooks.poll();
+      }, 1000);
+      binding.signal.addEventListener("abort", () => target.clearInterval(monitor), { once: true });
       win.addEventListener("focus", hooks.focus, { signal: binding.signal });
     }
 
@@ -103,12 +151,14 @@
     signal.addEventListener("abort", () => {
       cancelConfirm?.();
       binding.abort();
+      sleep?.remove();
       back?.remove();
       if (win !== host && !win.closed) win.close();
       canvas.width = 0;
     }, { once: true });
     return {
-      canvas,
+      canvas, suspend, resume,
+      get sleeping() { return !!sleep; },
       get win() { return win; },
       get signal() { return binding.signal; },
       get ui() { return ui; },

@@ -129,12 +129,34 @@ kbd + kbd { margin-left: 3px; }
 .popup footer button { flex: none; font-size: 12px; }
 
 /* 独立设置页面 */
-.options { background: var(--page); min-height: 100vh; padding: 0 28px 36px; }
+.options { font: inherit; background: var(--page); min-height: 100vh; padding: 0 28px 36px; }
 .options header, .options main { max-width: 940px; margin: auto; }
 .options header { padding: 30px 0 24px; }
 .options h1 { font-size: 20px; }
 .divider { font-weight: 400; color: var(--muted); }
-#saved { font-size: 13px; color: var(--primary); }
+.save-status {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  font-size: 13px;
+  color: var(--primary);
+}
+.options:has(#saved.error) { padding-bottom: 84px; }
+.save-status:has(.error) {
+  position: fixed;
+  z-index: 1;
+  bottom: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: calc(100% - 28px);
+  padding: 6px 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--paper);
+  box-shadow: 0 2px 12px #0002;
+}
+#retrySave { flex: none; padding-inline: 6px; }
 .options main { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 24px; align-items: start; }
 aside { position: sticky; top: 24px; }
 section { background: var(--paper); padding: 20px 24px; border: 1px solid var(--border); border-radius: 17px; }
@@ -218,8 +240,8 @@ input[type="checkbox"]:checked::before { transform: translateX(17px); }
 dl { margin-top: 8px; }
 dl div { padding: 9px 0; }
 dd { font-size: 12px; color: var(--muted); text-align: right; }
-.footnote { margin: 14px 4px; }
-@media (max-height: 900px) { aside { position: static; } }
+.footnote { margin: 14px 0; }
+@media (max-height: 1030px) { aside { position: static; } }
 @media (max-width: 790px) {
   .options { padding: 0 16px 24px; }
   .options header, .options main { max-width: 540px; }

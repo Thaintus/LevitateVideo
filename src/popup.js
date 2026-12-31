@@ -4,7 +4,6 @@ const speedQueue = [];
 const updateStepper = globalThis.createLevitateSpeedControl($("speedControl"), adjustSpeed);
 
 function duration(seconds) {
-  if (seconds === null) return "直播";
   const sec = Math.floor(seconds);
   const minutes = Math.floor(sec / 60);
   const pad = n => String(n).padStart(2, "0");
@@ -47,7 +46,8 @@ async function refresh() {
   update();
   try {
     [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    const [list, target] = await Promise.all([listVideos(tab), findFloat(tab).catch(() => null)]);
+    const lookup = listVideos(tab);
+    const [list, target] = await Promise.all([lookup, findFloat(tab, { lookup }).catch(() => null)]);
     $("focusFloat").hidden = !target;
     videos = list.videos || [];
     selected = videos[0];

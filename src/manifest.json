@@ -1,7 +1,7 @@
 {
   "name": "Levitate Video",
   "description": "用独立浮窗观看网页视频，默认不置顶，可随时切换置顶。支持原站播放器控制、字幕选择、自由缩放和按网站记忆倍速。",
-  "version": "3.7.1",
+  "version": "3.7.2",
   "incognito": "split",
   "minimum_chrome_version": "116",
   "icons": {
@@ -37,12 +37,7 @@
   "options_page": "options.html",
   "commands": {
     "toggle-pip": {
-      "suggested_key": {
-        "windows": "Alt+Shift+V",
-        "mac": "Alt+Shift+V",
-        "chromeos": "Alt+Shift+V",
-        "linux": "Alt+Shift+V"
-      },
+      "suggested_key": { "default": "Alt+Shift+V" },
       "description": "打开 / 关闭视频窗口"
     },
     "focus-float": {
@@ -52,30 +47,15 @@
       "description": "切换视频窗口预设尺寸"
     },
     "speed-up": {
-      "suggested_key": {
-        "windows": "Alt+Period",
-        "mac": "Alt+Period",
-        "chromeos": "Alt+Period",
-        "linux": "Alt+Period"
-      },
+      "suggested_key": { "default": "Alt+Period" },
       "description": "播放速度 +0.1×"
     },
     "speed-down": {
-      "suggested_key": {
-        "windows": "Alt+Comma",
-        "mac": "Alt+Comma",
-        "chromeos": "Alt+Comma",
-        "linux": "Alt+Comma"
-      },
+      "suggested_key": { "default": "Alt+Comma" },
       "description": "播放速度 -0.1×"
     },
     "speed-reset": {
-      "suggested_key": {
-        "windows": "Alt+0",
-        "mac": "Alt+0",
-        "chromeos": "Alt+0",
-        "linux": "Alt+0"
-      },
+      "suggested_key": { "default": "Alt+0" },
       "description": "播放速度恢复 1×"
     }
   },

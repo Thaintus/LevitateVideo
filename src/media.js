@@ -3,7 +3,7 @@
   if (globalThis.levitate) return;
 
   let session = null;
-  let nextId = 0;
+  let nextId = 0, generation = 0;
   const metadata = new WeakMap();
   const targets = new Map(); // 仅保留上次查询的弱引用
   let lastTouched = null;
@@ -14,6 +14,8 @@
     if (!item) {
       item = { id: ++nextId, ref: new WeakRef(video) };
       metadata.set(video, item);
+      // loadstart 不穿过 Shadow DOM。只给已经见过的视频注册一次，不保留节点强引用。
+      video.addEventListener("loadstart", onLoadStart);
     }
     return item;
   }
@@ -23,17 +25,37 @@
       video.readyState >= 1 && video.videoWidth > 0 && video.videoHeight > 0;
   }
 
+  function onLoadStart(event) {
+    const item = metadata.get(event.target);
+    if (event.isTrusted && item) {
+      item.id = ++nextId;
+      item.recalled = false;
+    }
+  }
+
+  function shown(video) {
+    return video.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+  }
+
+  function preview(video) {
+    return video.loop && (video.muted || video.volume === 0) && lastTouched?.deref() !== video;
+  }
+
   function score(video) {
     const r = video.getBoundingClientRect();
     const w = Math.max(0, Math.min(r.right, innerWidth) - Math.max(0, r.left));
     const h = Math.max(0, Math.min(r.bottom, innerHeight) - Math.max(0, r.top));
-    const visible = w * h > 0 && getComputedStyle(video).visibility === "visible";
+    const visible = w * h > 0 && shown(video);
     const playing = !video.paused && !video.ended;
     let points = Math.min(1e7, visible ? w * h : r.width * r.height);
     if (visible) points += 4e7;
-    if (playing) points += 4e7;
-    if (playing && !video.muted && video.volume > 0) points += 1e7;
-    else if (playing && !visible) points -= 1e7;
+    // 自动播放的无声循环常用作背景。保留在选择列表里，点击后仍可主动选中。
+    if (preview(video)) points -= 1e7;
+    else if (playing) {
+      points += 4e7;
+      if (!video.muted && video.volume > 0) points += 1e7;
+      else if (!visible) points -= 1e7;
+    }
     if (lastTouched?.deref() === video) points += 1e7;
     return points;
   }
@@ -51,9 +73,12 @@
 
   function findVideos(mode) {
     const videos = [...document.querySelectorAll("video")].filter(usable);
+    // 刚点击的正片可能在开放的 Shadow DOM 中，快捷键首轮也要考虑它。
+    const touched = lastTouched?.deref();
+    if (usable(touched) && !videos.includes(touched)) videos.push(touched);
     // 面板提供完整列表。快捷键优先走普通 DOM，连续加减速时复用刚找到的组件。
     const now = performance.now();
-    const deep = !videos.some(v => !v.paused);
+    const deep = !videos.some(v => !v.paused && !preview(v) && shown(v));
     if (mode === "picker" || (deep && (mode !== "speed" || now - scannedAt > 1000))) {
       shadowVideos = [];
       collectShadow(document);
@@ -75,10 +100,10 @@
       const { id, ref, previous } = info(video);
       targets.set(id, ref);
       return {
-        id, score: session ? 0 : score(video), active: !!session,
+        id, generation, score: session ? 0 : score(video), active: !!session,
         projectionReady: !!globalThis.createLevitateProjection,
         playerReady: !!globalThis.createLevitatePlayer,
-        focused: !!session?.win?.document.hasFocus(),
+        focused: !!session?.focused,
         sessionId: session?.id || null,
         rate: video.playbackRate, previous, paused: video.paused,
         width: video.videoWidth, height: video.videoHeight,
@@ -111,14 +136,16 @@
     "speed-down": -10, "speed-fine-down": -1,
     "speed-fine-up": 1, "speed-up": 10,
   };
-  function setSpeed(video, value) {
+  function setSpeed(video, value, displayed) {
     const item = info(video);
     const before = video.playbackRate;
     let hundredths;
     if (Object.hasOwn(SPEED_STEPS, value)) {
       hundredths = Math.round(video.playbackRate * 100) + SPEED_STEPS[value];
     } else if (value === "speed-toggle") {
-      hundredths = before === 1 ? Math.round((item.previous || 1) * 100) : 100;
+      // 回听中显示 1×，取消回听就可能已经恢复了原倍速，不能紧接着又切回 1×。
+      const previous = before === 1 ? item.previous || 1 : before;
+      hundredths = displayed === 1 ? Math.round(previous * 100) : 100;
     } else if (value === "speed-reset" || value === "speed-forget") {
       hundredths = 100;
     } else if (Number.isFinite(value)) {
@@ -166,7 +193,7 @@
         if (!event.isTrusted) return;
         event.stopPropagation();
         dismiss();
-        retry(event);
+        return retry(event);
       });
     } else {
       label.setAttribute("role", "status");
@@ -181,6 +208,11 @@
 
   function run(command, id, options, retrying = false) {
     if (session?.win?.closed) session.close();
+    // 面板和快捷键可交错操作。即使重新打开的是同一视频，旧面板也不能关闭新会话。
+    const video = session?.video || targets.get(id)?.deref();
+    if (metadata.get(video)?.id !== id || (!retrying && options?.generation !== generation)) {
+      return { error: "changed" };
+    }
     if (command === "focus-float") {
       if (!session?.win) return { error: "inactive" };
       session.focus();
@@ -192,7 +224,6 @@
     }
     if (command === "cycle-size") return session ? session.cycle() : { error: "inactive" };
 
-    const video = session?.video || targets.get(id)?.deref();
     if (!usable(video)) return { error: "changed" };
     if (command === "toggle-pip" || command === "compatibility") {
       dismiss();
@@ -201,10 +232,15 @@
         return { error: "changed" };
       }
       const create = options?.compatibility ? globalThis.createLevitatePlayer : globalThis.createLevitateProjection;
-      if (!options || !create) return { error: "changed" };
+      if (!options?.settings || !create) return { error: "changed" };
       let player;
       player = create(video, options, {
         setSpeed, recall,
+        carrySpeed(from, to) {
+          const item = info(to);
+          item.recalled = true;
+          item.previous = metadata.get(from)?.previous;
+        },
         confirmPin(activate) {
           chrome.runtime.sendMessage({ type: "return-to-page" }).catch(() => {});
           return notify("点此确认置顶浮窗", event => {
@@ -214,13 +250,20 @@
         focused: () => {
           if (chrome.runtime?.id) chrome.runtime.sendMessage({ type: "focused" }).catch(() => {});
         },
-        closed: () => { if (session === player) session = null; },
+        closed: () => {
+          if (session === player) {
+            session = null;
+            generation++;
+          }
+        },
       });
       if (player.error === "blocked" && !retrying) {
         // 仅拦截重试需要记住旧会话，避免兼容窗的长期回调保留第一段视频。
         const previous = session;
-        notify("小窗被拦截，点击重试", () => {
-          if ((session && session !== previous) || !chrome.runtime?.id) return;
+        notify("小窗被拦截，点击重试", async () => {
+          if (!chrome.runtime?.id) return;
+          const ok = await chrome.runtime.sendMessage({ type: "can-retry", id: previous?.id }).catch(() => false);
+          if (!ok || (session && session !== previous)) return notify("浮窗已变化，请重新选择视频");
           const result = run(command, id, options, true);
           if (result.error) notify(result.error === "blocked" ? "请允许此网站弹出窗口后重试" : "请重新选择视频");
         });
@@ -228,13 +271,15 @@
       if (player.error) return player;
       session?.close();
       session = player;
+      generation++;
       recall(video);
       return player.ready || { opened: true };
     }
     if (!["speed-reset", "speed-toggle", "speed-forget"].includes(command) &&
         !Object.hasOwn(SPEED_STEPS, command)) return { error: "failed" };
+    const displayed = video.playbackRate;
     session?.cancelTemporary?.();
-    const result = setSpeed(video, command);
+    const result = setSpeed(video, command, displayed);
     if (command === "speed-forget" && !result.error) {
       return chrome.runtime.sendMessage({ type: "forget-speed" }).then(ok =>
         ok ? result : { error: "forget" }, () => ({ error: "forget" }));
@@ -249,11 +294,10 @@
   }
 
   document.addEventListener("pointerdown", event => {
-    if (event.isTrusted && event.target instanceof HTMLVideoElement) lastTouched = info(event.target).ref;
-  }, true);
-  document.addEventListener("loadstart", event => {
-    const item = metadata.get(event.target);
-    if (event.isTrusted && item) item.recalled = false;
+    if (!event.isTrusted) return;
+    let target = event.target;
+    if (target instanceof Element && target.shadowRoot) target = event.composedPath()[0];
+    if (target instanceof HTMLVideoElement) lastTouched = info(target).ref;
   }, true);
   document.addEventListener("playing", event => {
     const video = event.target;
@@ -263,7 +307,7 @@
       if (video.loop && video.muted) return;
       const rect = video.getBoundingClientRect();
       if (rect.width < 160 || rect.height < 90 || rect.bottom <= 0 || rect.top >= innerHeight ||
-          rect.left >= innerWidth || rect.right <= 0 || getComputedStyle(video).visibility !== "visible") return;
+          rect.left >= innerWidth || rect.right <= 0 || !shown(video)) return;
     }
     recall(video);
   }, true);

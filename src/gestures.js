@@ -81,7 +81,10 @@
       const up = delta < 0;
       delta = 0;
       if (mode === "volume") actions.send("volume-step", up ? 5 : -5);
-      else actions.send("speed", (mode === "fine" ? "speed-fine-" : "speed-") + (up ? "up" : "down"));
+      else {
+        cancel();
+        actions.send("speed", (mode === "fine" ? "speed-fine-" : "speed-") + (up ? "up" : "down"));
+      }
     }, { signal, passive: false });
     return cancel;
   };

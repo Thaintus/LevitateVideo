@@ -9,13 +9,31 @@
     if (!saved || ![saved.left, saved.top, saved.width, saved.height, saved.ratio, saved.frameW, saved.frameH]
       .every(Number.isFinite)) return null;
     const same = settings.width === saved.defaultWidth && settings.lockRatio === saved.lockRatio;
-    const w = limit(same ? saved.width : width + saved.frameW, 220, 7680);
-    const h = limit(same && Math.abs(width / height - saved.ratio) < .025
-      ? saved.height : (w - saved.frameW) * height / width + saved.frameH, 120, 7680);
+    const keepSize = same && (!settings.lockRatio || Math.abs(width / height - saved.ratio) < .025);
+    // 同比例保留手调尺寸。切换横竖屏时，内容宽度不超过已适配工作区的新尺寸。
+    const target = limit(width + saved.frameW, 220, 7680);
+    const w = limit(same ? saved.width : target, 220, keepSize ? 7680 : target);
+    const h = limit(keepSize ? saved.height : (w - saved.frameW) * height / width + saved.frameH, 120, 7680);
     return {
       width: w, height: h,
       left: Math.round(saved.left + (saved.right ? saved.width - w : 0)),
       top: Math.round(saved.top + (saved.bottom ? saved.height - h : 0)),
+    };
+  }
+
+  // 调整预设尺寸时保留原来的贴边方向，不能让放大后的窗口越过当前屏幕。
+  function resizeBounds(win, width, height) {
+    const { availLeft: x, availTop: y, availWidth: w, availHeight: h } = win.screen;
+    const frameW = Math.max(0, win.outerWidth - win.innerWidth);
+    const frameH = Math.max(0, win.outerHeight - win.innerHeight);
+    const scale = Math.min(1, (w - frameW) / width, (h - frameH) / height);
+    const outerW = limit(width * scale + frameW, 220, w);
+    const outerH = limit(height * scale + frameH, 120, h);
+    const right = x + w - outerW, bottom = y + h - outerH;
+    return {
+      width: outerW, height: outerH,
+      left: win.screenX + win.outerWidth === x + w ? right : limit(win.screenX, x, right),
+      top: win.screenY + win.outerHeight === y + h ? bottom : limit(win.screenY, y, bottom),
     };
   }
 
@@ -44,14 +62,25 @@
       if (signal.aborted || win.closed || win.document.fullscreenElement ||
           (box.state && box.state !== "normal") || box.width < 150 || box.height < 90) return;
       const { availLeft: x, availTop: y, availWidth: w, availHeight: h } = win.screen;
-      if (!w || !h || (legacy && box.width >= w && box.height >= h)) return;
+      // 兼容窗没有窗口状态。首次恢复时旧尺寸可能大于整个新屏幕，后续才排除最大化。
+      if (!w || !h || (legacy && last && box.width >= w && box.height >= h)) return;
       if (!fit && last && last.left === box.left && last.top === box.top &&
           last.width === box.width && last.height === box.height) return;
       last = box;
-      const width = fit ? Math.min(w, box.width) : box.width;
-      const height = fit ? Math.min(h, box.height) : box.height;
-      const left = align(box.left, x, x + w - width, fit);
-      const top = align(box.top, y, y + h - height, fit);
+      const frameW = Math.max(0, win.outerWidth - win.innerWidth);
+      const frameH = Math.max(0, win.outerHeight - win.innerHeight);
+      let width = fit ? Math.min(w, box.width) : box.width;
+      let height = fit ? Math.min(h, box.height) : box.height;
+      if (fit && settings.lockRatio && (width < box.width || height < box.height)) {
+        // 实际所在屏幕可能较小。只等比缩放内容区，系统边框和标题栏尺寸不变。
+        const innerW = Math.max(1, box.width - frameW), innerH = Math.max(1, box.height - frameH);
+        const scale = Math.min((w - frameW) / innerW, (h - frameH) / innerH);
+        width = limit(innerW * scale + frameW, 220, w);
+        height = limit(innerH * scale + frameH, 120, h);
+      }
+      const right = x + w - width, bottom = y + h - height;
+      const left = box.left + box.width === x + w ? right : align(box.left, x, right, fit);
+      const top = box.top + box.height === y + h ? bottom : align(box.top, y, bottom, fit);
       if (left !== box.left || top !== box.top || width !== box.width || height !== box.height) {
         if (legacy) {
           if (width !== win.outerWidth || height !== win.outerHeight) win.resizeTo(width, height);
@@ -61,7 +90,7 @@
       if (!settings.rememberWindow || privateWindow) return;
       pending = {
         ...config, left, top, width, height, right: left + width === x + w, bottom: top + height === y + h,
-        frameW: Math.max(0, win.outerWidth - win.innerWidth), frameH: Math.max(0, win.outerHeight - win.innerHeight),
+        frameW, frameH,
       };
       clearTimeout(timer);
       timer = setTimeout(save, 240);
@@ -100,5 +129,5 @@
     });
     return () => { if (!win.closed) changed(readLegacy()); };
   }
-  globalThis.levitateLayout = { restore, watch };
+  globalThis.levitateLayout = { restore, watch, resizeBounds };
 })();
